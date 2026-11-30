@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import Joi from 'joi';
+import { isStartTrainingRequest, isSubmitQuizRequest } from '@accura-trial/shared-types/training-assessment';
 import { authMiddleware, AuthRequest } from '../middleware/auth.middleware';
 import { authorize } from '../middleware/authorization.middleware';
 import { validate } from '../middleware/validation.middleware';
@@ -75,21 +76,17 @@ const addQuestionsSchema = Joi.object({
     .required(),
 });
 
+// Preserve the HTTP adapter's field projection and legacy numeric start revision
+// conversion. The installed contract validates the resulting canonical bodies.
+const startTrainingSchema = Joi.object({ contentRevision: Joi.number() })
+  .custom((value, helpers) => isStartTrainingRequest(value) ? value : helpers.error('any.invalid'))
+  .messages({ 'any.invalid': 'A positive integer content revision is required when supplied' });
 const submitQuizSchema = Joi.object({
-  recordId: Joi.number().integer().positive().strict().required(),
-  cycleId: Joi.string().guid().required(),
-  requestId: Joi.string().guid().required(),
-  contentRevision: Joi.number().integer().positive().strict().required(),
-  answers: Joi.array()
-    .items(
-      Joi.object({
-        questionId: Joi.number().integer().positive().strict().required(),
-        selectedOptions: Joi.array().items(Joi.number().integer().min(0).strict()).min(1).unique().required(),
-      })
-    )
-    .min(1).max(1000)
-    .required(),
-});
+  recordId: Joi.any(), cycleId: Joi.any(), requestId: Joi.any(), contentRevision: Joi.any(),
+  answers: Joi.array().items(Joi.object({ questionId: Joi.any(), selectedOptions: Joi.any() })),
+}).required()
+  .custom((value, helpers) => isSubmitQuizRequest(value) ? value : helpers.error('any.invalid'))
+  .messages({ 'any.invalid': 'An exact record, assessment cycle, request ID, content revision and valid quiz answers are required' });
 
 // signatureReceipt is training-signature-receipt/1, added only by the EDC proxy; the service checks its exact keys.
 const verifyTrainingSchema = Joi.object({
@@ -230,7 +227,7 @@ router.get(
   asyncHandler<AuthRequest>(controller.getUserRecords)
 );
 
-router.post('/start/:courseId', validate(Joi.object({contentRevision: Joi.number().integer().positive().optional()})), asyncHandler<AuthRequest>(controller.startTraining));
+router.post('/start/:courseId', validate(startTrainingSchema), asyncHandler<AuthRequest>(controller.startTraining));
 
 router.post(
   '/submit-quiz/:courseId',

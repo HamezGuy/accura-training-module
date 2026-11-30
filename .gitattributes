@@ -1,3 +1,4 @@
 # Producer-owned contract schemas are vendored and pinned by hash in other repositories:
 # keep their bytes identical on every checkout (no line-ending conversion).
 contracts/** -text
+/vendor/accura-trial-shared-types-*.tgz.json text eol=lf

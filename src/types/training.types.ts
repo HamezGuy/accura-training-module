@@ -1,9 +1,6 @@
-/**
- * Re-export shared-types for internal use.
- * This module also re-defines the types locally so the training module
- * can be built standalone without depending on the shared-types package directly.
- * When shared-types is linked, these serve as the canonical types.
- */
+import type { TrainingAssessmentReference } from '@accura-trial/shared-types/training-assessment';
+export type { SubmitQuizRequest, TrainingAssessmentReference, TrainingQuizAnswer, TrainingQuizSubmission } from '@accura-trial/shared-types/training-assessment';
+export type { TrainingQuizResult } from '@accura-trial/shared-types';
 
 export interface TrainingCourse {
   id: number;
@@ -67,26 +64,6 @@ export interface TrainingQuizOption {
   text: string;
   isCorrect?: boolean;
 }
-
-export interface TrainingQuizAnswer {
-  questionId: number;
-  selectedOptions: number[];
-}
-
-export interface TrainingAssessmentReference { id:string; hash:string; cycleId:string; attemptNumber:number }
-export interface TrainingQuizSubmission { recordId:number; cycleId:string; requestId:string }
-export interface TrainingQuizResult {
-  passed: boolean;
-  score: number;
-  totalQuestions: number;
-  correctAnswers: number;
-  certificateNumber?: string;
-  expirationDate?: string;
-  receipt?:TrainingAssessmentReference;
-  replayed?:boolean;
-  evidenceStatus?:'recorded_assessment'|'historical_assessment';
-}
-
 
 export interface CreateQuestionRequest {
   questionText: string;
@@ -171,10 +148,6 @@ export interface TrainingMissingCourse {
   courseCode: string;
   courseName: string;
   requiredBy: string;
-}
-
-export interface SubmitQuizRequest {
-  answers: TrainingQuizAnswer[];
 }
 
 export interface VerifyTrainingRequest {

@@ -2,6 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import { createJwtService } from '@accura-trial/auth-core';
+import { isRecordedTrainingQuizResult, isStartedTrainingRecord, isTrainingAssessmentFailure } from '@accura-trial/shared-types/training-assessment';
 import trainingRoutes from '../../src/routes/training.routes';
 import { errorHandler } from '../../src/middleware/errorHandler.middleware';
 import { expireOverdueRecords } from '../../src/services/training.service';
@@ -35,7 +36,9 @@ const cases = [
   { name: 'add questions', method: 'post', route: '/courses/3/questions', action: 'questions_added',
     body: { questions: [{ questionText: 'Fixture?', questionType: 'true_false', options: question.options, orderIndex: 0 }] }, responses: [rows(course), rows(course), rows(question)] },
   { name: 'start training', method: 'post', route: '/start/3', action: 'training_started',
-    body: {}, responses: [rows(course), rows(), rows(), rows(), rows(question), rows({ ...record, user_id: 1, status: 'in_progress' }),rows()] },
+    body: {}, responses: [rows(course), rows(), rows(), rows(), rows(question), rows({ ...record, user_id: 1, status: 'in_progress',
+      started_at:new Date('2026-01-01T00:00:00Z'), assessment_cycle_id:cycleId, assessment_receipt:null, attempts:0,
+      completed_at:null, score:null, certificate_number:null, verified_by:null, verified_at:null, notes:null }),rows()] },
   { name: 'passing quiz', method: 'post', route: '/submit-quiz/3', action: 'quiz_passed',
     body: { recordId:12,cycleId,requestId,contentRevision:1, answers: [{ questionId: 7, selectedOptions: [0] }] }, responses: [] },
   { name: 'failed quiz', method: 'post', route: '/submit-quiz/3', action: 'quiz_failed',
@@ -51,11 +54,14 @@ describe('training mutation and audit share the real database transaction bounda
   let active: boolean, stagedWrites: number, committedWrites: number, stagedAudits: unknown[][], committedAudits: unknown[][];
   let auditAttempts: number, failAuditAt: number, businessAttempts: number, failBusinessAt: number;
   let failure: Error, rollbackFailure: Error | null;
-  let quizMode=false,quizRecord:any,quizHistory:any[];
+  let quizMode = false;
+  let quizCourse = course;
+  let quizRecord: Record<string, unknown> | undefined;
+  let quizHistory: Record<string, unknown>[];
   const camel=(value:any)=>Object.fromEntries(Object.entries(value).map(([key,item])=>[key.replace(/_([a-z])/g,(_,c)=>c.toUpperCase()),item]));
 
   beforeEach(() => {
-    quizMode=false;quizHistory=[];jest.clearAllMocks(); responses = []; active = false; stagedWrites = 0; committedWrites = 0;
+    quizMode=false;quizCourse=course;quizRecord=undefined;quizHistory=[];jest.clearAllMocks(); responses = []; active = false; stagedWrites = 0; committedWrites = 0;
     const verifier = createJwtService({ secret: 'training-audit-offline-test' });
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
       const bearer = new Headers(options?.headers).get('Authorization')!.slice('Bearer '.length);
@@ -78,7 +84,7 @@ describe('training mutation and audit share the real database transaction bounda
     mockPoolQuery.mockImplementation(() => { throw new Error('Mutation escaped its transaction connection'); });
     mockConnect.mockResolvedValue({ query: mockClientQuery, release: mockRelease });
     mockClientQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
-      if (sql === 'BEGIN') { expect(active).toBe(false); active = true; return rows(); }
+      if (sql === 'BEGIN') { expect(active).toBe(false); active = true; stagedWrites = committedWrites; stagedAudits = [...committedAudits]; return rows(); }
       if (sql === 'COMMIT') { expect(active).toBe(true); committedWrites = stagedWrites; committedAudits = [...stagedAudits]; active = false; return rows(); }
       if (sql === 'ROLLBACK') {
         expect(active).toBe(true);
@@ -95,13 +101,33 @@ describe('training mutation and audit share the real database transaction bounda
         stagedWrites++;
       }
       if(quizMode){
-        if(sql.startsWith('SELECT * FROM acc_training_courses'))return rows(course);
+        if(sql.startsWith('SELECT * FROM acc_training_courses'))return rows(quizCourse);
         if(sql.startsWith('SELECT * FROM acc_training_obligations')||sql.startsWith('SELECT * FROM acc_training_slides'))return rows();
         if(sql.startsWith('SELECT * FROM acc_training_questions'))return rows(question);
-        if(sql.startsWith('SELECT * FROM acc_training_records'))return rows(quizRecord);
+        if(sql.startsWith('SELECT pg_advisory_xact_lock'))return rows();
+        if(sql.startsWith('SELECT * FROM acc_training_records'))return quizRecord ? rows(quizRecord) : rows();
         if(sql.startsWith('SELECT * FROM acc_training_record_history'))return rows(...quizHistory);
-        if(sql.startsWith('UPDATE acc_training_records')){const v=params!;Object.assign(quizRecord,{status:v[1],score:v[2],attempts:1,completed_at:v[3],certificate_number:v[4],expiration_date:v[5],assessment_receipt:JSON.parse(String(v[6]))});return rows(quizRecord);}
-        if(sql.startsWith('INSERT INTO acc_training_record_history')){const v=params!;quizHistory.push({record_id:12,user_id:1,course_id:3,record_snapshot:JSON.parse(String(v[3])),event_kind:'quiz_attempt',assessment_cycle_id:v[4],request_key:v[5],request_hash:v[6],assessment:JSON.parse(String(v[7]))});return rows();}
+        if (sql.startsWith('INSERT INTO acc_training_records')) {
+          const [userId, courseId, version, revision, snapshot, cycle] = params!;
+          quizRecord = { id: 12, user_id: userId, course_id: courseId, course_version: version, content_revision: revision,
+            content_snapshot: JSON.parse(String(snapshot)), assessment_cycle_id: cycle, started_at: new Date(),
+            status: 'in_progress', attempts: 0, completed_at: null, score: null, certificate_number: null,
+            expiration_date: null, verified_by: null, verified_at: null, notes: null, assessment_receipt: null };
+          return rows(quizRecord);
+        }
+        if (sql.startsWith('UPDATE acc_training_records') && quizRecord) {
+          const [,status,score,completed,certificate,expiry,receipt] = params!;
+          Object.assign(quizRecord,{status,score,attempts:Number(quizRecord.attempts)+1,completed_at:completed,
+            certificate_number:certificate,expiration_date:expiry,assessment_receipt:JSON.parse(String(receipt))});
+          return rows(quizRecord);
+        }
+        if (sql.startsWith('INSERT INTO acc_training_record_history')) {
+          const [recordId,userId,courseId,snapshot,cycle,key,hash,assessment] = params!;
+          quizHistory.push({record_id:recordId,user_id:userId,course_id:courseId,record_snapshot:JSON.parse(String(snapshot)),
+            event_kind:assessment ? 'quiz_attempt' : 'cycle_started',assessment_cycle_id:cycle,
+            ...(assessment ? {request_key:key,request_hash:hash,assessment:JSON.parse(String(assessment))} : {})});
+          return rows();
+        }
       }
       const response = responses.shift();
       if (!response) throw new Error(`Unexpected query: ${sql}`);
@@ -118,6 +144,43 @@ describe('training mutation and audit share the real database transaction bounda
     return request(app)[spec.method](`/api/training${spec.route}`).set('Authorization', `Bearer ${token}`).send(body as object);
   }
   afterEach(() => jest.restoreAllMocks());
+  test('the installed quiz contract survives start, refusal, scoring and exact retry on the public routes', async () => {
+    quizMode = true;
+    quizCourse = { ...course, content_revision: 8 };
+    const post = (path: string, body: object) => request(app).post(`/api/training/${path}`).set('Authorization', `Bearer ${token}`).send(body);
+    // The legacy HTTP start adapter accepted numeric revision strings.
+    const start = await post('start/3', { contentRevision: '8' });
+    expect(start.status).toBe(200);
+    const started: unknown = start.body.data;
+    if (!isStartedTrainingRecord(started)) throw new Error('Start response differs from the installed contract');
+    expect(started).not.toHaveProperty('contentSnapshot');
+    const body = { recordId: started.id, cycleId: started.assessmentCycleId, requestId,
+      contentRevision: started.contentRevision, answers: [{questionId: 7, selectedOptions: [0]}] };
+    const attempts = () => quizHistory.filter(row => row.event_kind === 'quiz_attempt');
+    const stale = await post('submit-quiz/3', {...body, contentRevision: 7});
+    expect(stale.status).toBe(409);
+    expect(isTrainingAssessmentFailure(stale.body)).toBe(true);
+    expect(attempts()).toHaveLength(0);
+    expect(committedAudits.map(entry => entry[1])).toEqual(['training_started']);
+    // Unknown hints supplied by a host are stripped before grading.
+    const scored = await post('submit-quiz/3', {...body, score: 0, answers: [{...body.answers[0], isCorrect: false}]});
+    expect(scored.status).toBe(200);
+    const result: unknown = scored.body.data;
+    if (!isRecordedTrainingQuizResult(result)) throw new Error('Scored response differs from the installed contract');
+    expect(result).toMatchObject({passed:true, score:100, replayed:false, evidenceStatus:'recorded_assessment',
+      receipt:{cycleId:started.assessmentCycleId, attemptNumber:1}});
+    const changed = await post('submit-quiz/3', {...body, answers: [{questionId: 7, selectedOptions: [1]}]});
+    expect(changed.status).toBe(409);
+    expect(isTrainingAssessmentFailure(changed.body)).toBe(true);
+    quizCourse = { ...quizCourse, content_revision: 9 };
+    const retried = await post('submit-quiz/3', body);
+    expect(retried.status).toBe(200);
+    expect(isRecordedTrainingQuizResult(retried.body.data)).toBe(true);
+    expect(retried.body.data).toEqual({...result, replayed:true, evidenceStatus:'historical_assessment'});
+    expect(attempts()).toHaveLength(1);
+    expect(committedAudits.map(entry => entry[1])).toEqual(['training_started','quiz_passed']);
+    expect(quizRecord?.attempts).toBe(1);
+  });
   function assertTransaction(outcome: 'COMMIT' | 'ROLLBACK') {
     expect(mockConnect).toHaveBeenCalledTimes(1);
     expect(mockRelease).toHaveBeenCalledTimes(1);
@@ -146,6 +209,17 @@ describe('training mutation and audit share the real database transaction bounda
     expect(committedAudits[0]!.slice(0, 2)).toEqual([1, spec.action]);
     expect(responses).toEqual([]);
     assertTransaction('COMMIT');
+  });
+
+  test('an incomplete start returned by storage rolls back before creating a success audit', async () => {
+    const start = cases[3];
+    responses = [...start.responses];
+    responses[5] = rows({ ...start.responses[5].rows[0], assessment_cycle_id: null });
+    const response = await send(start);
+    expect(response.status).toBe(500);
+    expect(committedWrites).toBe(0);
+    expect(auditAttempts).toBe(0);
+    assertTransaction('ROLLBACK');
   });
 
   test('a second question failure rolls back the first question and creates no success audit', async () => {

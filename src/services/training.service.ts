@@ -1,4 +1,5 @@
 import { getRoleByName, ROLES } from '@accura-trial/auth-core';
+import type { RecordedTrainingQuizResult } from '@accura-trial/shared-types/training-assessment';
 import { query, queryOne, transaction, TransactionClient } from '../config/database';
 import { logger } from '../config/logger';
 import { logAudit, trainingEvidenceHash } from './audit.service';
@@ -344,7 +345,7 @@ export async function submitQuiz(
   userId:number, courseId:number, answers:TrainingQuizAnswer[], client?:TransactionClient,
   expectedRevision?:number, authority?:TrainingAuthorityContext, submission?:TrainingQuizSubmission,
   auditContext?:{ipAddress?:string;userAgent?:string}, effort?:TrainingEffortInput
-):Promise<TrainingQuizResult> {
+):Promise<RecordedTrainingQuizResult> {
   if(!client)return transaction(tx=>submitQuiz(userId,courseId,answers,tx,expectedRevision,authority,submission,auditContext,effort));
   requireUserId(userId);requireUserId(courseId);validateSubmission(submission);
   // PostgreSQL UUID identity is case-insensitive; keep request meaning and

@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import { isRecordedTrainingQuizResult, isStartedTrainingRecord, type SubmitQuizRequest } from '@accura-trial/shared-types/training-assessment';
 import { AuthRequest } from '../middleware/auth.middleware';
 import * as trainingService from '../services/training.service';
 import { logAudit } from '../services/audit.service';
@@ -8,7 +9,6 @@ import { mapRecordToDto } from '../services/training-record-dto';
 import {
   TrainingCourse,
   TrainingRecord,
-  TrainingQuizResult,
   TrainingComplianceStatus,
   TrainingComplianceCheck,
   TrainingQuizQuestion,
@@ -145,10 +145,16 @@ export async function getUserRecords(req: AuthRequest, res: Response): Promise<v
 
 export async function startTraining(req: AuthRequest, res: Response): Promise<void> {
   const userId = req.user!.userId;
-  const courseId = parseInt(req.params['courseId'], 10);
+  const courseId = exactPositiveId(req.params['courseId'], 'course ID')!;
 
+  const revision: number | undefined = req.body?.contentRevision;
   const record = await transaction(async (client) => {
-    const started = await trainingService.startTraining(userId, courseId, client, req.body?.contentRevision,req.trainingAuthority!);
+    const started = await trainingService.startTraining(userId, courseId, client, revision, req.trainingAuthority!);
+    // pg returns Date instances. Validate the learner's JSON projection before
+    // committing the start and its audit row.
+    const dto: unknown = JSON.parse(JSON.stringify(mapRecordToDto(started)));
+    if (!isStartedTrainingRecord(dto) || dto.userId !== userId || dto.courseId !== courseId
+      || (revision !== undefined && dto.contentRevision !== revision)) throw new Error('Invalid started assessment record');
     await logAudit({
       userId,
       action: 'training_started',
@@ -157,38 +163,28 @@ export async function startTraining(req: AuthRequest, res: Response): Promise<vo
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
     }, client);
-    return started;
+    return dto;
   });
 
-  const dto: TrainingRecord = mapRecordToDto(record);
-  res.json({ success: true, data: dto });
+  res.json({ success: true, data: record });
 }
 
 export async function submitQuiz(req: AuthRequest, res: Response): Promise<void> {
   const userId = req.user!.userId;
-  const courseId = parseInt(req.params['courseId'], 10);
-  const { answers } = req.body;
+  const courseId = exactPositiveId(req.params['courseId'], 'course ID')!;
+  const body: SubmitQuizRequest = req.body;
 
   const result = await transaction(async (client) => {
-    const submitted = await trainingService.submitQuiz(userId, courseId, answers, client, req.body.contentRevision,req.trainingAuthority!,
-      {recordId:req.body.recordId,cycleId:req.body.cycleId,requestId:req.body.requestId},
+    const submitted = await trainingService.submitQuiz(userId, courseId, body.answers, client, body.contentRevision,req.trainingAuthority!,
+      {recordId:body.recordId,cycleId:body.cycleId,requestId:body.requestId},
       {ipAddress:req.ip,userAgent:req.headers['user-agent']},effortInput(req));
+    if (!isRecordedTrainingQuizResult(submitted, body.cycleId)) {
+      throw new Error('Training assessment returned an invalid result for this cycle');
+    }
     return submitted;
   });
 
-  const dto: TrainingQuizResult = {
-    passed: result.passed,
-    score: result.score,
-    totalQuestions: result.totalQuestions,
-    correctAnswers: result.correctAnswers,
-    certificateNumber: result.certificateNumber,
-    expirationDate: result.expirationDate,
-    receipt:result.receipt,
-    replayed:result.replayed,
-    evidenceStatus:result.evidenceStatus,
-  };
-
-  res.json({ success: true, data: dto });
+  res.json({ success: true, data: result });
 }
 
 export async function verifyTraining(req: AuthRequest, res: Response): Promise<void> {

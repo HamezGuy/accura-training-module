@@ -2,6 +2,8 @@ import express from 'express';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import { createJwtService } from '@accura-trial/auth-core';
+import { isRecordedTrainingQuizResult } from '@accura-trial/shared-types/training-assessment';
+import assessmentVectors from '@accura-trial/shared-types/training-assessment/vectors';
 import trainingRoutes from '../../src/routes/training.routes';
 import { errorHandler } from '../../src/middleware/errorHandler.middleware';
 
@@ -50,6 +52,9 @@ jest.mock('../../src/config/logger', () => ({
 }));
 
 const JWT_SECRET = 'test-secret';
+const passingResult = assessmentVectors.recordedResult.valid.map(vector => vector.value)
+  .find(result => isRecordedTrainingQuizResult(result) && result.passed && !result.replayed);
+if (!isRecordedTrainingQuizResult(passingResult)) throw new Error('Expected a published passing assessment fixture');
 
 jest.mock('../../src/config/environment', () => ({
   config: {
@@ -232,10 +237,19 @@ describe('Training API Integration', () => {
   });
 
   describe('POST /api/training/start/:courseId', () => {
+    it.each(['start', 'submit-quiz'])('refuses an inexact %s course path before calling the service', async route => {
+      const payload = route === 'start' ? {} : assessmentVectors.submitRequest.valid[0].value;
+      const response = await request(app).post(`/api/training/${route}/3suffix`)
+        .set('Authorization', `Bearer ${generateToken()}`).send(payload as object);
+      expect(response.status).toBe(400);
+      expect(mockStartTraining).not.toHaveBeenCalled();
+      expect(mockSubmitQuiz).not.toHaveBeenCalled();
+    });
     it('should start training for authenticated user', async () => {
       mockStartTraining.mockResolvedValue({
         id: 1, userId: 1, courseId: 2, status: 'in_progress',
-        startedAt: '2026-05-04', completedAt: null, score: null,
+        startedAt: '2026-05-04T09:00:00Z', completedAt: null, score: null,
+        courseVersion: '1', contentRevision: 1, assessmentCycleId: '11111111-1111-4111-8111-111111111111',
         attempts: 0, certificateNumber: null, expirationDate: null,
         verifiedBy: null, verifiedAt: null, notes: null,
       });
@@ -252,6 +266,22 @@ describe('Training API Integration', () => {
   });
 
   describe('POST /api/training/submit-quiz/:courseId', () => {
+    it.each(assessmentVectors.submitRequest.invalid.filter(vector => vector.name !== 'unknown wire field'))(
+      'rejects the invalid canonical submission "$name" before grading', async ({value}) => {
+        const res = await request(app).post('/api/training/submit-quiz/1')
+          .set('Authorization', `Bearer ${generateToken()}`).send(value as object);
+        expect(res.status).toBe(400);
+        expect(res.body.success).toBe(false);
+        expect(mockSubmitQuiz).not.toHaveBeenCalled();
+      });
+    it('refuses an assessment result that belongs to another cycle', async () => {
+      mockSubmitQuiz.mockResolvedValue(passingResult);
+      const res = await request(app).post('/api/training/submit-quiz/1').set('Authorization', `Bearer ${generateToken()}`)
+        .send({ recordId:1, cycleId:'99999999-9999-4999-8999-999999999999', requestId:'22222222-2222-4222-8222-222222222222',
+          contentRevision:1, answers:[{questionId:1, selectedOptions:[0]}] });
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({success:false, message:'Internal server error'});
+    });
     it('should validate quiz submission body', async () => {
       const token = generateToken();
 
@@ -264,14 +294,7 @@ describe('Training API Integration', () => {
     });
 
     it('should submit quiz with valid answers', async () => {
-      mockSubmitQuiz.mockResolvedValue({
-        passed: true,
-        score: 100,
-        totalQuestions: 2,
-        correctAnswers: 2,
-        certificateNumber: 'AT-CERT-GCP-101-1-TEST',
-        expirationDate: '2027-05-04',
-      });
+      mockSubmitQuiz.mockResolvedValue(passingResult);
       const token = generateToken();
 
       const res = await request(app)
@@ -543,7 +566,7 @@ describe('Training API Integration', () => {
     const bearer = (role = 'admin') => `Bearer ${generateToken({ role })}`;
     const stated = '2026-10-24T09:10:00.000Z';
     test('the forwarded X-Work-Started-At and the authenticated platform role reach the service unchanged; the body field never does', async () => {
-      mockSubmitQuiz.mockResolvedValue({ passed: true, score: 100, totalQuestions: 1, correctAnswers: 1 });
+      mockSubmitQuiz.mockResolvedValue(passingResult);
       const quiz = { recordId: 1, cycleId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222', contentRevision: 1,
         answers: [{ questionId: 1, selectedOptions: [0] }] };
       expect((await request(app).post('/api/training/submit-quiz/1').set('Authorization', bearer('coordinator')).set('X-Work-Started-At', stated)
