@@ -266,6 +266,13 @@ describe('Training API Integration', () => {
   });
 
   describe('POST /api/training/submit-quiz/:courseId', () => {
+    it.each(assessmentVectors.recordedResult.invalid)('refuses the invalid producer result "$name"', async ({value}) => {
+      mockSubmitQuiz.mockResolvedValue(value);
+      const response = await request(app).post('/api/training/submit-quiz/4')
+        .set('Authorization', `Bearer ${generateToken()}`).send(assessmentVectors.submitRequest.valid[0].value as object);
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({success:false, message:'Internal server error'});
+    });
     it.each(assessmentVectors.submitRequest.invalid.filter(vector => vector.name !== 'unknown wire field'))(
       'rejects the invalid canonical submission "$name" before grading', async ({value}) => {
         const res = await request(app).post('/api/training/submit-quiz/1')
