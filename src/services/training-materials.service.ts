@@ -245,7 +245,7 @@ export async function assertMaterialUse(authority:TrainingAuthorityContext|undef
  if(course.portableReleaseHash){
    const check=authority?.portableAccess??authority?.programLearner?.requireCourse;
    if(!check)fail('An active program curriculum is required for this content',403);
-   await check(client,course.id);
+   await check(client,course.id,'view');
  }
  if(!course.materialScope)return;if(!authority)fail('Authenticated material scope is required',403);const pub=(await publishedMaterial(client,course))!;
 

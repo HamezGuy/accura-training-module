@@ -45,7 +45,7 @@ async function history(tx:TransactionClient,p:ProgramPolicy,id:number,learnerId:
 }
 export async function readProgress(p:ProgramPolicy,person:ProgramPrincipal,id:number,curriculum:ProgramCurriculum){
   return transaction(async tx=>{
-    const pin=await selectPin(tx,p,id);await curriculum.requireCourse(tx,p,person,id);
+    const pin=await selectPin(tx,p,id);await curriculum.requireCourse(tx,p,person,id,'view');
     const rows=await history(tx,p,id,person.learnerId,pin.contentRevision);
     const current=(e:LearningEvent)=>e.expiresAt===null||Date.parse(e.expiresAt)>Date.now();
     const competence=rows.find(e=>e.kind.startsWith('competence_')&&current(e));

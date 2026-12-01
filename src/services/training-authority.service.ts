@@ -8,9 +8,9 @@ export interface TrainingAuthorityContext {
   readonly actorUserId: number;
   readonly accessToken: string;
   readonly signal?: AbortSignal;
-  readonly portableAccess?:(tx:import('../config/database').TransactionClient,courseId:number,kind?:'quiz')=>Promise<void>;
+  readonly portableAccess?:(tx:import('../config/database').TransactionClient,courseId:number,kind?:'quiz'|'view')=>Promise<void>;
   readonly programLearner?:{scopeFingerprint:string;recheck():Promise<void>;
-    requireCourse(tx:import('../config/database').TransactionClient,courseId:number,kind?:'quiz'):Promise<void>};
+    requireCourse(tx:import('../config/database').TransactionClient,courseId:number,kind?:'quiz'|'view'):Promise<void>};
 }
 export type TrainingAuthorityAction = 'compliance:read' | 'records:read' | 'records:verify' | 'records:expiring';
 export interface TrainingDirectoryFilter { userId?: number; studyId?: number }
@@ -168,7 +168,9 @@ export async function observeTrainingInspection(context:TrainingAuthorityContext
 
 export async function observeMaterialSource(context:TrainingAuthorityContext,source:Omit<TrainingMaterialSource,'sourceHash'>&{sourceHash?:string},
  options:{learner?:{userId:number;scope:TrainingObligationScope};reviewer?:{userId:number;authorityHash:string};authorityHash?:string}={}){
- const data=await transport.resolve(context,{op:'material-source',action:options.learner?'duties:read':'obligations:manage',...source,
+ if(!isRecord(source)||Object.keys(source).some(key=>!['scope','armIds','originals','sourceHash'].includes(key)))fail(400,'Invalid material source selectors','TRAINING_AUTHORITY_INVALID_REQUEST');
+ const data=await transport.resolve(context,{op:'material-source',action:options.learner?'duties:read':'obligations:manage',
+  scope:source.scope,armIds:source.armIds,originals:source.originals,...source.sourceHash===undefined?{}:{sourceHash:source.sourceHash},
   ...(options.learner?{userId:options.learner.userId,learnerScope:options.learner.scope}:{}),...(options.reviewer?{reviewer:options.reviewer}:{})});
  if(data.complete!==true||!same(data.scope,source.scope)||!same(data.armIds,source.armIds)||!same(data.originals,source.originals)
   ||typeof data.sourceHash!=='string'||!/^[a-f0-9]{64}$/.test(data.sourceHash)||source.sourceHash!==undefined&&data.sourceHash!==source.sourceHash

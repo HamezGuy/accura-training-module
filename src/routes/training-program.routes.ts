@@ -27,7 +27,7 @@ export function programAuthentication(runtime:ProgramRuntime):RequestHandler{
     return (req:AuthRequest,res,next)=>authMiddleware(req,res,error=>{
       if(error||!req.user||!req.trainingAuthority){next(error);return;}
       const user=req.user;
-      const portableAccess=async(tx:import('../config/database').TransactionClient,id:number,kind?:'quiz')=>{
+      const portableAccess=async(tx:import('../config/database').TransactionClient,id:number,kind?:'quiz'|'view')=>{
         const principal:ProgramPrincipal={schemaVersion:'training-program-principal/1',...programScope(runtime.policy),subject:String(user.userId),
           learnerId:user.userId,personId:scopeDigest(runtime.policy)+':'+user.userId,role:user.role,policyVersion:runtime.policy.policyVersion,observedAt:new Date().toISOString()};
         await runtime.curriculum.requireCourse(tx,runtime.policy,principal,id,kind);
@@ -59,7 +59,7 @@ export function programAuthentication(runtime:ProgramRuntime):RequestHandler{
         scopeFingerprint,
         async recheck(){const current=await runtime.identity.observe(bearer,controller.signal);
           if(current.subject!==identity.subject||current.role!==identity.role)throw problem(403,'TRAINING_PROGRAM_CHANGED','Program grant changed');},
-        requireCourse:(tx:import('../config/database').TransactionClient,id:number,kind?:'quiz')=>runtime.curriculum.requireCourse(tx,runtime.policy,principal,id,kind),
+        requireCourse:(tx:import('../config/database').TransactionClient,id:number,kind?:'quiz'|'view')=>runtime.curriculum.requireCourse(tx,runtime.policy,principal,id,kind),
       }}});
     next();
   });

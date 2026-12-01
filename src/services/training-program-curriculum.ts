@@ -10,7 +10,7 @@ export interface CourseIdentity {id:number; courseCode:string; courseName:string
   portableReleaseHash?:string|null;passingScore?:number;validityPeriodDays?:number}
 export interface ProgramCurriculum {
   read(policy:ProgramPolicy,principal:ProgramPrincipal):Promise<unknown>;
-  requireCourse(tx:TransactionClient,policy:ProgramPolicy,principal:ProgramPrincipal,courseId:number,kind?:'quiz'):Promise<void>;
+  requireCourse(tx:TransactionClient,policy:ProgramPolicy,principal:ProgramPrincipal,courseId:number,kind?:'quiz'|'view'):Promise<void>;
 }
 
 // Excludes database-assigned IDs so two isolated installations can import and attest identical lesson bytes.
@@ -61,14 +61,17 @@ export const postgresCurriculum:ProgramCurriculum={
   read:(policy,person)=>transaction(async tx=>{
     await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const items=[],cache=new Map<string,string>();
-    for(const pin of policy.courses.filter(item=>item.roles.includes(person.role))){
+    for(const pin of policy.courses){
+      const learner=pin.roles.includes(person.role);
+      const assessor=pin.completionKind==='observed_practical'&&pin.assessorRoles?.includes(person.role)===true;
+      if(!learner&&!assessor)continue;
       const c=await tx.queryOne<CourseIdentity>('SELECT * FROM acc_training_courses WHERE course_code=$1',[pin.courseCode]);
-      const availability=c?await courseAvailability(tx,policy,person,pin,c,cache):'release_missing';
+      const availability=c?await courseAvailability(tx,policy,person,assessor?{...pin,prerequisites:[]}:pin,c,assessor?new Map():cache):'release_missing';
       const release=availability==='available'&&c&&pin.releaseHash?await retainedRelease(tx,policy,pin,c.id):null;
       const {releaseHash:_releaseHash,assessorRoles:_assessors,...publicPin}=pin;
-      items.push({...publicPin,courseId:c?.id??null,courseName:c?.courseName??null,availability,
+      items.push({...publicPin,...assessor?{assessorRoles:[person.role]}:{},courseId:c?.id??null,courseName:c?.courseName??null,availability,
         ...(release?{attribution:release.attribution,...release.linkOut?{linkOut:release.linkOut}:{}}:{}),
-        credit:availability==='available'&&await earned(tx,policy,person,pin)?'recorded':'unconfirmed'});
+        credit:learner&&availability==='available'&&await earned(tx,policy,person,pin)?'recorded':'unconfirmed'});
     }
     return {schemaVersion:'training-program-curriculum/1',programId:policy.programId,policyVersion:policy.policyVersion,
       configured:policy.courses.length>0,personId:person.personId,observedAt:new Date().toISOString(),items};
@@ -77,9 +80,10 @@ export const postgresCurriculum:ProgramCurriculum={
     if(!isId(courseId))throw problem(400,'TRAINING_INVALID_COURSE','Invalid course ID');
     await requireActivePolicy(tx,policy);
     const course=await tx.queryOne<CourseIdentity>('SELECT * FROM acc_training_courses WHERE id=$1 FOR SHARE',[courseId]);
-    const pin=policy.courses.find(c=>c.courseCode===course?.courseCode&&c.roles.includes(person.role));
-    if(!course||!pin)throw problem(403,'TRAINING_COURSE_REFUSED','Course is outside this curriculum');
-    if(kind&&(pin.completionKind??'quiz')!==kind)throw problem(409,'TRAINING_COMPLETION_KIND','This course uses a different completion method');
-    if(await courseAvailability(tx,policy,person,pin,course)!=='available')throw problem(409,'TRAINING_COURSE_PENDING','Pinned course or prerequisite is unavailable');
+    const pin=policy.courses.find(c=>c.courseCode===course?.courseCode);
+    const assessor=kind==='view'&&pin?.completionKind==='observed_practical'&&pin.assessorRoles?.includes(person.role);
+    if(!course||!pin||!assessor&&!pin.roles.includes(person.role))throw problem(403,'TRAINING_COURSE_REFUSED','Course is outside this curriculum');
+    if(kind==='quiz'&&(pin.completionKind??'quiz')!==kind)throw problem(409,'TRAINING_COMPLETION_KIND','This course uses a different completion method');
+    if(await courseAvailability(tx,policy,person,assessor?{...pin,prerequisites:[]}:pin,course)!=='available')throw problem(409,'TRAINING_COURSE_PENDING','Pinned course or prerequisite is unavailable');
   },
 };

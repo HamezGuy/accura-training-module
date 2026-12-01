@@ -851,7 +851,7 @@ export interface CourseContentResponse {
 
 export async function getCourseContent(courseId: number, client?: TransactionClient,authority?:TrainingAuthorityContext): Promise<CourseContentResponse | null> {
   if (!client) return transaction(tx => getCourseContent(courseId, tx,authority));
-  await authority?.programLearner?.requireCourse(client,courseId);
+  await authority?.programLearner?.requireCourse(client,courseId,'view');
   const course = await client.queryOne<TrainingCourse>(
     'SELECT * FROM acc_training_courses WHERE id = $1 AND active = true FOR SHARE',
     [courseId]

@@ -60,7 +60,7 @@ function policy(mode:'edc'|'introspection'):ProgramPolicy{
  const native=mode==='edc';const learner=native?'coordinator':'trainee',reviewer=native?'monitor':'assessor';
  return programPolicy(JSON.stringify({mode,programId:native?'edc':'workshop',tenantId:native?'edc-tenant':'shop-tenant',hostId:native?'edc-host':'workshop-host',
    issuer:native?'native-idp':'workshop-idp',audience:'training',introspectionUrl:'https://identity.example.test/introspect',membersUrl:'https://identity.example.test/member',policyVersion:'synthetic/1',
-   roles:[learner,reviewer],courses:all.map((r,i)=>({courseCode:r.courseCode,contentRevision:2+r.questions.length,version:r.version,roles:[learner,reviewer],duties:[native?'edc-review':'shop-review'],
+   roles:[learner,reviewer],courses:all.map((r,i)=>({courseCode:r.courseCode,contentRevision:2+r.questions.length,version:r.version,roles:[learner],duties:[native?'edc-review':'shop-review'],
      prerequisites:i===2?['SOP-READ']:[],contentHash:portableContentDigest(r),releaseHash:hash(r),passingScore:native?80:95,validityPeriodDays:native?365:30,renewalNoticeDays:30,locale:'en',
      completionKind:['quiz','acknowledgement','observed_practical','external'][i],...i===2?{assessorRoles:[reviewer],rubric:[{id:'reject',label:'Reject unsupported advice and give a source-based reason'}]}:{}})),
    externalCredits:{issuer:'education-provider',endpoint:'https://credit.example.test/read',maxObservationAgeSeconds:300,reviewerRoles:[reviewer],equivalents:[{externalCourse:'EXT',externalVersion:'1',courseCode:'LINKED'}]}}));
@@ -101,6 +101,10 @@ test('two public hosts retain the same course with distinct people, scoped polic
  expect(nativeItems[0].contentHash).toBe(shopItems[0].contentHash);expect(nativeItems[0].passingScore).toBe(80);expect(shopItems[0].passingScore).toBe(95);
  expect(shopItems[0].validityPeriodDays).toBe(30);expect(shopItems[2].availability).toBe('prerequisite_pending');expect(shopItems[3].linkOut).toBe(linked.linkOut);
  const quiz=shopItems[0].courseId,ack=shopItems[1].courseId,obs=shopItems[2].courseId;
+ const assessorCatalog=(await get(work,'/program/curriculum',staff).expect(200)).body.data.items;
+ expect(assessorCatalog).toHaveLength(1);expect(assessorCatalog[0]).toMatchObject({courseId:obs,assessorRoles:['assessor'],roles:['trainee'],availability:'available',credit:'unconfirmed'});
+ await get(work,'/courses/'+obs+'/content',staff).expect(200);await get(work,'/program/courses/'+obs+'/progress',staff).expect(200);
+ await post(work,'/program/courses/'+obs+'/progress',staff,{contentRevision:2,idempotencyKey:randomUUID(),slideIndex:0}).expect(403);
  const content=(await get(work,'/courses/'+quiz+'/content',learner).expect(200)).body.data;
  expect(content.slides[0].content).toContain(base.attribution);expect(JSON.stringify(content.questions)).not.toContain('isCorrect');
  const started=(await post(work,'/start/'+quiz,learner,{contentRevision:3}).expect(200)).body.data;
