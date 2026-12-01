@@ -199,6 +199,20 @@ test('a rights-cleared AI draft is retained once, corrected, independently revie
   const send=(path:string,id:number,body:unknown)=>http.post('/api/training'+path).set('Authorization','Bearer '+jwt.sign({userId:id},'synthetic')).send(body as object);
   const input={schemaVersion:'training-authoring-request/1',idempotencyKey:randomUUID(),courseId:null,expectedDraftId:null,expectedContentRevision:0,
     source,reason:'Synthetic training draft',locale:'en',objective};
+  const deniedSources = [
+    { ...entry, purposes: ['host', 'adapt'] },
+    { ...entry, models: ['approved/other-model'] },
+    { ...entry, scope: { ...scope, tenantId: 'other-tenant' } },
+    { ...entry, sha256: sourceSha('changed synthetic bytes') },
+    { ...entry, withdrawn: true },
+  ];
+  for (const denied of deniedSources) {
+    await writeFile(catalog, JSON.stringify([denied]));
+    const result = await send('/material-drafts/assist', 7, input).expect(409);
+    expect(result.body.code).toBe('TRAINING_RIGHTS_UNAVAILABLE');
+    expect(modelHttp).not.toHaveBeenCalled();
+  }
+  await writeFile(catalog, JSON.stringify([entry]));
   await send('/material-drafts/assist',7,{...input,objective:'Unapproved free text'}).expect(409);expect(modelHttp).not.toHaveBeenCalled();
   modelHttp.mockImplementation(async()=>Response.json({schemaVersion:'training-model-draft-result/1',status:'draft',provider:'approved',model:'synthetic-model',material}));
   const first=(await send('/material-drafts/assist',7,input).expect(201)).body.data;
@@ -206,6 +220,11 @@ test('a rights-cleared AI draft is retained once, corrected, independently revie
   expect((await send('/material-drafts/assist',7,input).expect(201)).body.data.id).toBe(first.id);expect(modelHttp).toHaveBeenCalledTimes(1);
   expect(String(modelHttp.mock.calls[0][1]?.body)).not.toContain('Synthetic training draft');
   await send('/material-drafts/assist',7,{...input,reason:'Different operation'}).expect(409);
+  const rejection = { expectedRevision: 1, requestHash: first.requestHash, accepted: false,
+    reason: 'The draft omitted the source instruction needed to reject the suggestion.' };
+  const rejected = await send('/material-drafts/' + first.id + '/review', 8, rejection).expect(200);
+  expect(rejected.body.data).toMatchObject({ status: 'rejected', reviewedBy: 8, reviewReason: rejection.reason });
+  await send('/material-drafts/' + first.id + '/publish', 7, { expectedRevision: 2, requestHash: first.requestHash }).expect(409);
   const correction={...first.request,courseId:first.courseId,expectedContentRevision:1,expectedDraftId:first.id,idempotencyKey:randomUUID(),material:{...material,courseName:'Reviewed correction'}};
   delete correction.provenance;const corrected=(await send('/material-drafts',7,correction).expect(201)).body.data;
   expect(corrected.request.provenance.correctedFrom.draftId).toBe(first.id);expect(corrected.request.provenance.outputHash).toBe(hash(correction.material));
