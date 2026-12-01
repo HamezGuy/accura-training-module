@@ -6,6 +6,7 @@ import {authoringRights,retainAssistedMaterial,validateMaterialDraft} from './tr
 import {boundedProgramJson} from './training-program-http';
 import {isText,problem,programScope,type ProgramScope} from './training-program';
 import {authorizeSources,type ModelIdentity,type SourceRightsStore} from './training-source-rights';
+import {ClaudeTrainingDraftModel} from './training-claude-draft-model';
 
 const templateVersion='source-grounded-lessons/1';
 export interface ModelDraftInput {
@@ -39,6 +40,8 @@ export class HttpTrainingDraftModel implements TrainingDraftModel {
   }
 }
 export function productionDraftModel():TrainingDraftModel{
+  if(process.env.TRAINING_AUTHORING_PROVIDER==='anthropic')return new ClaudeTrainingDraftModel(()=>({model:process.env.TRAINING_AUTHORING_MODEL,
+    apiKey:process.env.ANTHROPIC_API_KEY,effort:process.env.TRAINING_AUTHORING_EFFORT}));
   return new HttpTrainingDraftModel(()=>({provider:process.env.TRAINING_AUTHORING_PROVIDER,model:process.env.TRAINING_AUTHORING_MODEL,
     endpoint:process.env.TRAINING_AUTHORING_ENDPOINT,token:process.env.TRAINING_AUTHORING_TOKEN}));
 }
