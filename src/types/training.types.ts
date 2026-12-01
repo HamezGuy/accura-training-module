@@ -20,6 +20,7 @@ export interface TrainingCourse {
   updatedAt: string;
   questions?: TrainingQuizQuestion[];
   materialScope?: {studyId:number;siteId?:number} | null;
+  portableReleaseHash?:string|null;
   materialDraftId?: string | null;
   materialPublicationId?: string | null;
   /** Request-local result; never a stored authorization flag. */
@@ -136,7 +137,8 @@ export interface TrainingComplianceStatus {
   completed: number;
   expired: number;
   pending: number;
-  compliancePercentage: number;
+  applicability: 'applicable'|'not_applicable';
+  compliancePercentage: number|null;
   isCompliant: boolean;
   missingCourses: TrainingMissingCourse[];
   totalObligations?: number;
@@ -156,6 +158,7 @@ export interface VerifyTrainingRequest {
 
 export interface TrainingComplianceCheck {
   userId: number;
+  applicability: 'applicable'|'not_applicable';
   isCompliant: boolean;
   missingCount: number;
   expiredCount: number;
@@ -244,6 +247,7 @@ export interface TrainingMaterialSource {
 export interface TrainingMaterialDraftRequest {
   schemaVersion:'training-material-draft/1';idempotencyKey:string;courseId:number|null;
   expectedContentRevision:number;expectedDraftId:string|null;source:TrainingMaterialSource;reason:string;material:TrainingMaterial;
+  provenance?:import('../services/training-source-rights').TrainingAuthoringEvidence;
 }
 
 /** Part 11 signature decisions on training (contracts/training-signature-subject-v1.schema.json; impact review:

@@ -2,13 +2,14 @@ import type {TransactionClient} from '../config/database';
 import {trainingEvidenceHash} from './audit.service';
 import type {TrainingCourse,TrainingQuizAnswer,TrainingQuizQuestion,TrainingQuizResult,TrainingQuizSubmission,TrainingRecord} from '../types/training.types';
 
+import {trainingAssessmentScore} from '@accura-trial/shared-types/training-assessment';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const normalized=(value:unknown):any=>JSON.parse(JSON.stringify(value));
 const same=(a:unknown,b:unknown)=>trainingEvidenceHash(normalized(a))===trainingEvidenceHash(normalized(b));
 function refuse(message:string,statusCode=409):never {throw Object.assign(new Error(message),{statusCode});}
 export interface AssessmentSnapshot {course:TrainingCourse;slides:unknown[];questions:TrainingQuizQuestion[]}
 export interface AssessmentReceipt {
- schemaVersion:'training-assessment/1';id:string;hash:string;grader:'exact-option-set/1';actorUserId:number;
+ schemaVersion:'training-assessment/1';id:string;hash:string;grader:'exact-option-set/1'|'exact-option-set/2';actorUserId:number;
  recordId:number;courseId:number;cycleId:string;attemptNumber:number;requestId:string;requestHash:string;
  contentRevision:number;courseVersion:string;contentHash:string;startedAt:string;assessedAt:string;
  answers:TrainingQuizAnswer[];grades:Array<{questionId:number;selectedOptions:number[];correctOptions:number[];correct:boolean}>;
@@ -33,7 +34,8 @@ export function assessmentRequestHash(userId:number,courseId:number,contentRevis
  return trainingEvidenceHash({schemaVersion:'training-quiz-request/1',userId,courseId,contentRevision,...submission,answers:canonicalAnswers(answers)});
 }
 /** Sole grader, reused to verify retained evidence. Missing answers remain wrong. */
-export function gradeAssessment(snapshot:AssessmentSnapshot,answers:TrainingQuizAnswer[]) {
+export function gradeAssessment(snapshot:AssessmentSnapshot,answers:TrainingQuizAnswer[],grader:AssessmentReceipt['grader']='exact-option-set/2') {
+ if(grader!=='exact-option-set/1'&&grader!=='exact-option-set/2')refuse('Unknown retained assessment grader');
  const questions=snapshot.questions;const canonical=canonicalAnswers(answers);
  if(!Array.isArray(questions)||!questions.length||new Set(questions.map(q=>q.id)).size!==questions.length)refuse('Quiz definition is unavailable');
  for(const answer of canonical){const question=questions.find(q=>q.id===answer.questionId);
@@ -44,7 +46,9 @@ export function gradeAssessment(snapshot:AssessmentSnapshot,answers:TrainingQuiz
   if(!correctOptions.length||question.questionType!=='multi_select'&&correctOptions.length!==1)refuse('Quiz answer configuration is unavailable');
   return {questionId:question.id,selectedOptions,correctOptions,correct:selectedOptions.length>0&&same(selectedOptions,correctOptions)};
  });
- const correctAnswers=grades.filter(grade=>grade.correct).length;const score=Math.round(correctAnswers/questions.length*100);
+ const correctAnswers=grades.filter(grade=>grade.correct).length;
+ // Released v1 receipts used floating division before multiplication. Replay preserves even its half-point anomalies.
+ const score=grader==='exact-option-set/1'?Math.round(correctAnswers/questions.length*100):trainingAssessmentScore(correctAnswers,questions.length);
  return {grades,result:{passed:score>=snapshot.course.passingScore,score,totalQuestions:questions.length,correctAnswers}};
 }
 export function contentMeaning(snapshot:AssessmentSnapshot):unknown {
@@ -76,8 +80,8 @@ export function verifyAssessmentRows(rows:AssessmentHistoryRow[],record?:Trainin
   if(starts[0].recordId!==start.id||starts[0].userId!==start.userId||starts[0].courseId!==start.courseId||start.assessmentCycleId!==cycle||start.status!=='in_progress'||start.attempts!==0||start.assessmentReceipt||!Number.isFinite(time(start.startedAt))||!snapshot?.questions)refuse('Assessment start evidence is invalid');
   let passed=false;const attempts=events.filter(e=>e.eventKind==='quiz_attempt');
   for(let index=0;index<attempts.length;index++){const row=attempts[index],receipt=row.assessment;if(!receipt)refuse('Assessment receipt is missing');
-   const {hash,...body}=receipt;const result=gradeAssessment(snapshot,receipt.answers);const after=row.recordSnapshot;
-   if(passed||receipt.schemaVersion!=='training-assessment/1'||receipt.grader!=='exact-option-set/1'||!uuid.test(receipt.id)||hash!==trainingEvidenceHash(normalized(body))
+   const {hash,...body}=receipt;const result=gradeAssessment(snapshot,receipt.answers,receipt.grader);const after=row.recordSnapshot;
+   if(passed||receipt.schemaVersion!=='training-assessment/1'||!uuid.test(receipt.id)||hash!==trainingEvidenceHash(normalized(body))
     ||receipt.actorUserId!==start.userId||receipt.recordId!==start.id||receipt.courseId!==start.courseId||receipt.cycleId!==cycle||receipt.attemptNumber!==index+1
     ||row.userId!==start.userId||row.recordId!==start.id||row.courseId!==start.courseId||row.requestKey!==receipt.requestId||row.requestHash!==receipt.requestHash
     ||receipt.requestHash!==assessmentRequestHash(start.userId,start.courseId,receipt.contentRevision,{recordId:start.id,cycleId:cycle,requestId:receipt.requestId},receipt.answers)

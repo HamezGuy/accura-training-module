@@ -7,6 +7,9 @@ import { createServer, Server } from 'node:http';
 import { config } from './config/environment';
 import { logger } from './config/logger';
 import { runMigrations } from './config/migrations';
+import {bindProgramDatabase,programPolicy} from './services/training-program';
+import {installPortableReleases} from './services/training-portable-releases';
+import {notifyProgramRenewals} from './services/training-program-renewals';
 import { pool } from './config/database';
 import { errorHandler } from './middleware/errorHandler.middleware';
 import trainingRoutes from './routes/training.routes';
@@ -152,7 +155,8 @@ export async function startServer(options: {
     startErrorReporter();
     await pool.query('SELECT 1');
     logger.info('Database connection established');
-    await runMigrations();
+    const program=programPolicy();
+    await runMigrations(async client=>{await bindProgramDatabase(client,program);await installPortableReleases(client,program);});
     server = createServer(options.app ?? app);
     await new Promise<void>((resolve, reject) => {
       const failed = (error: Error) => { server!.removeListener('listening', listening); reject(error); };
@@ -167,6 +171,7 @@ export async function startServer(options: {
         logger.info('Running scheduled expiration check');
         try {
           const count = await expireOverdueRecords();
+          await notifyProgramRenewals(program);
           if (count > 0) logger.info(`Expired ${count} overdue training records`);
         } catch (error: unknown) {
           reportError(error);

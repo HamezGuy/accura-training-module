@@ -4,6 +4,7 @@ import { logAudit,canonicalTrainingEvidence as canonical,trainingEvidenceHash } 
 import { authorizeTrainingTargets, resolveObligationScope, observeTrainingInspection, TrainingAuthorityContext, ObligationScopeObservation } from './training-authority.service';
 import { TrainingCourse, TrainingDutyPolicy, TrainingDutyReadinessRequest, TrainingObligation, TrainingObligationRequest, TrainingObligationScope, TrainingObligationView, TrainingRecord } from '../types/training.types';
 import {assertMaterialUse,publishedMaterial,observePublication,validateInspectionMaterial} from './training-materials.service';
+import {unreviewedRegulatedSeed} from './training-seed-review';
 import {mapRecordToDto} from './training-record-dto';
 import {verifyRecordAssessment,verifyAssessmentRows,AssessmentHistoryRow} from './training-assessment-evidence';
 import {bindingFor,recordDecisionSubject,signatureBindings,signatureReference} from './training-signatures.service';
@@ -112,7 +113,7 @@ export function obligationReadiness(obligation: TrainingObligation, course: Trai
   if (obligation.status === 'withdrawn') return 'withdrawn';
   if (scope !== 'current') return scope === 'changed' ? 'scope_changed' : 'scope_unavailable';
   if (!course.active) return 'course_inactive';
-  if(course.materialScope&&course.materialReady!==true)return 'retraining_required';
+  if(unreviewedRegulatedSeed(course)||course.portableReleaseHash||course.materialScope&&course.materialReady!==true)return 'retraining_required';
   if (course.version !== obligation.courseVersion || course.contentRevision !== obligation.contentRevision) return 'retraining_required';
   if (!record) return 'pending';
   if (record.courseVersion !== obligation.courseVersion || record.contentRevision !== obligation.contentRevision || record.status === 'expired'

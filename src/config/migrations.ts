@@ -1,4 +1,5 @@
-import { transaction } from './database';
+import { transaction, type TransactionClient } from './database';
+import {programMigrations} from './program-migrations';
 import { logger } from './logger';
 
 const MIGRATIONS: string[] = [
@@ -394,18 +395,20 @@ const MIGRATIONS: string[] = [
     FOR EACH STATEMENT EXECUTE FUNCTION acc_training_immutable_history()`,
   `ALTER TABLE acc_training_inspection_captures ENABLE ALWAYS TRIGGER acc_training_inspection_captures_guard`,
   `ALTER TABLE acc_training_inspection_captures ENABLE ALWAYS TRIGGER acc_training_inspection_captures_truncate_guard`,
+  ...programMigrations,
 ];
 
 /** The ordered startup statements, read-only, for offline guard checks. */
 export const TRAINING_MIGRATION_STATEMENTS: readonly string[] = Object.freeze([...MIGRATIONS]);
 
-export async function runMigrations(): Promise<void> {
+export async function runMigrations(bindProgram?: (client:TransactionClient)=>Promise<void>): Promise<void> {
   logger.info('Running training module migrations...');
   // Serialize startup instances and keep trigger replacement invisible until
   // commit. A running peer can never write through a DROP/CREATE gap.
   await transaction(async client => {
     await client.query("SELECT pg_advisory_xact_lock(1734439534, 1)");
     for (const sql of MIGRATIONS) await client.query(sql);
+    if(bindProgram)await bindProgram(client);
   });
   logger.info('Training module migrations complete');
 }

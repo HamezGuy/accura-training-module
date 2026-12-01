@@ -533,9 +533,9 @@ describe('Training API Integration', () => {
       expect(mockAttestTraining).toHaveBeenCalledWith(5, expect.objectContaining({ actorUserId: 1 }), receipt, expect.objectContaining({ ipAddress: expect.any(String) }),
         { workStartedAt: undefined, actorRole: 'coordinator' });
     });
-    test('only verifier roles sign a recorded verification, and only training managers sign material approval', async () => {
+    test('verification requires verifier role and material signing validates a native receipt before scoped authority', async () => {
       expect((await request(app).post('/api/training/verify/5/signature').set('Authorization', bearer('coordinator')).send({ signatureReceipt: receipt })).status).toBe(403);
-      expect((await request(app).post(draftPath).set('Authorization', bearer('monitor')).send({ signatureReceipt: receipt })).status).toBe(403);
+      expect((await request(app).post(draftPath).set('Authorization', bearer('monitor')).send({ signatureReceipt: receipt })).status).toBe(400);
       mockSignTrainingVerification.mockResolvedValue({ signed: true });
       expect((await request(app).post('/api/training/verify/5/signature').set('Authorization', bearer('investigator')).send({ signatureReceipt: receipt })).status).toBe(200);
       expect(mockSignTrainingVerification).toHaveBeenCalledWith(5, expect.objectContaining({ actorUserId: 1 }), receipt, expect.anything());
@@ -552,7 +552,7 @@ describe('Training API Integration', () => {
     });
     test.each([
       ['a verification subject for a non-verifier role', 'kind=verification&recordId=5&studyId=100', 'coordinator', 403],
-      ['a material subject for a non-manager role', 'kind=material-approval&draftId=x', 'monitor', 403],
+      ['a material subject with a malformed selector and a scope-derived role', 'kind=material-approval&draftId=x', 'monitor', 400],
       ['no kind', 'recordId=5&studyId=100', 'admin', 400],
       ['the reserved matrix kind', 'kind=matrix-approval&recordId=5&studyId=100', 'admin', 400],
       ['no study context', 'kind=completion-attestation&recordId=5', 'admin', 400],
@@ -560,7 +560,7 @@ describe('Training API Integration', () => {
       ['a malformed record', 'kind=verification&recordId=05&studyId=100', 'admin', 400],
       ['a repeated study', 'kind=verification&recordId=5&studyId=100&studyId=101', 'admin', 400],
       ['a record selector on a material subject', 'kind=material-approval&draftId=x&recordId=5', 'admin', 400],
-      ['an impact review subject for a non-manager role', 'kind=impact-review&planId=x', 'monitor', 403],
+      ['an impact review subject with a malformed selector and a scope-derived role', 'kind=impact-review&planId=x', 'monitor', 400],
       ['an impact review subject without its plan', 'kind=impact-review', 'admin', 400],
       ['a record selector on an impact review subject', 'kind=impact-review&planId=x&recordId=5', 'admin', 400],
       ['a malformed impact plan', 'kind=impact-review&planId=x', 'data_manager', 400],

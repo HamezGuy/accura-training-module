@@ -28,7 +28,7 @@ describe('native compliance identity and required-course census', () => {
   });
   test('withdrawn and unrelated-study obligations do not enter scoped requirement census',async()=>{
     fixture([user],[],[]);jest.mocked(getObligations).mockResolvedValue([{status:'withdrawn',scope:{studyId:5}},{status:'assigned',scope:{studyId:6}}] as any);
-    expect((await getComplianceStatus(authority,{userId:7,studyId:5}))[0]).toMatchObject({totalObligations:0,isCompliant:true});
+    expect((await getComplianceStatus(authority,{userId:7,studyId:5}))[0]).toMatchObject({totalObligations:0,isCompliant:false,compliancePercentage:null,applicability:'not_applicable'});
   });
   test('optional, obsolete and same-code records cannot change a required ID census', async () => {
     fixture([user], [course(1), course(2)], [

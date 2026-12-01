@@ -6,7 +6,21 @@ import {bindingFor,bindingStatus,bindSignatureReceipt,checkSignedDecision,materi
 import {escapeHtml as escape} from './html-escape';
 import {TrainingCourse,TrainingMaterial,TrainingMaterialDraftRequest,TrainingMaterialSource,TrainingObligationScope,TrainingObligation} from '../types/training.types';
 
+import type {TrainingAuthoringRequest} from '@accura-trial/shared-types/training-governance';
+import {FileSourceRightsStore,authorizeSources,type SourceRightsStore,type TrainingAuthoringEvidence} from './training-source-rights';
+import {programPolicy,programScope,problem} from './training-program';
+
 const database={query,queryOne};
+export const authoringRights=new FileSourceRightsStore(()=>process.env.TRAINING_AUTHORIZED_SOURCE_CATALOG);
+import {unreviewedRegulatedSeed} from './training-seed-review';
+async function currentRights(value:TrainingMaterialDraftRequest,store:SourceRightsStore=authoringRights){
+ const e=value.provenance;if(!e)return;
+ const scope=programScope(programPolicy());
+ if(hash(scope)!==hash(e.scope))throw problem(403,'TRAINING_RIGHTS_UNAVAILABLE','Published source belongs to another program');
+ const rights=authorizeSources(await store.load(scope,value.source),scope,{source:value.source,locale:e.locale,objective:e.objective},e,'learn');
+ const attribution=(s:typeof rights[number])=>[s.fileId,s.sha256,s.provider,s.version,s.locale,s.license,s.attribution,s.accessibility];
+ if(hash(rights.map(attribution))!==hash(e.sources.map(attribution)))throw problem(409,'TRAINING_RIGHTS_UNAVAILABLE','Source attribution or version requires new review');
+}
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
 const id=(v:unknown):v is number=>Number.isSafeInteger(v)&&Number(v)>0&&Number(v)<=2147483647;
 function fail(message:string,statusCode=409):never{throw Object.assign(new Error(message),{statusCode});}
@@ -17,7 +31,7 @@ function text(v:unknown,max:number,empty=false):asserts v is string{if(typeof v!
 export const materialLessonHtml=(lesson:TrainingMaterial['lessons'][number])=>`<p>${escape(lesson.text).replace(/\r\n|\r|\n/g,'<br>')}</p>`+
  (lesson.citations.length?`<ul>${lesson.citations.map(c=>`<li>Source ${escape(c.fileId)} · ${escape(c.locator)} (author-declared locator)</li>`).join('')}</ul>`:'');
 export function validateMaterialDraft(value:unknown):asserts value is TrainingMaterialDraftRequest{
- exact(value,['schemaVersion','idempotencyKey','courseId','expectedContentRevision','expectedDraftId','source','reason','material']);
+ exact(value,['schemaVersion','idempotencyKey','courseId','expectedContentRevision','expectedDraftId','source','reason','material','provenance']);
  if(value.schemaVersion!=='training-material-draft/1'||!uuid(value.idempotencyKey)||value.courseId!==null&&!id(value.courseId)
   ||!Number.isSafeInteger(value.expectedContentRevision)||value.expectedContentRevision<0||value.expectedDraftId!==null&&!uuid(value.expectedDraftId))fail('Exact draft identity and expected heads are required',400);
  text(value.reason,2000);exact(value.source,['scope','armIds','originals','sourceHash']);
@@ -37,14 +51,22 @@ export function validateMaterialDraft(value:unknown):asserts value is TrainingMa
   for(const o of q.options){exact(o,['text','isCorrect']);text(o.text,2000);if(typeof o.isCorrect!=='boolean')fail('Exact answer key required',400);}
   const count=q.options.filter((o:any)=>o.isCorrect).length;if(count<1||q.questionType!=='multi_select'&&count!==1||new Set(q.options.map((o:any)=>o.text.trim())).size!==q.options.length)fail('Invalid or ambiguous answer key',400);
  }
+ if(value.provenance!==undefined){const e=value.provenance;
+  exact(e,['schemaVersion','provider','model','templateVersion','requestHash','outputHash','scope','locale','objective','sources','correctedFrom']);
+  if(e.correctedFrom){exact(e.correctedFrom,['draftId','requestHash','outputHash']);
+   if(!uuid(e.correctedFrom.draftId)||![e.correctedFrom.requestHash,e.correctedFrom.outputHash].every(v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)))fail('Invalid correction lineage',409);}
+  if(e.schemaVersion!=='training-authoring-evidence/1'||typeof e.requestHash!=='string'||!/^[0-9a-f]{64}$/.test(e.requestHash)
+   ||e.outputHash!==hash(m)||!Array.isArray(e.sources)||e.sources.length!==files.size||e.sources.some((s:TrainingAuthoringEvidence['sources'][number])=>!files.has(s.fileId)))fail('Invalid assisted draft provenance',409);
+ }
  if(Buffer.byteLength(JSON.stringify(value),'utf8')>600000)fail('Material exceeds the supported complete draft size',413);
 }
-interface Draft {id:string;courseId:number;createdBy:number;request:TrainingMaterialDraftRequest;requestHash:string;authorAuthorityHash:string;status:string;revision:number;reviewedBy:number|null;reviewAuthorityHash:string|null;reviewReason:string|null;reviewedAt:string|null}
+export interface Draft {id:string;courseId:number;createdBy:number;request:TrainingMaterialDraftRequest;requestHash:string;authorAuthorityHash:string;status:string;revision:number;reviewedBy:number|null;reviewAuthorityHash:string|null;reviewReason:string|null;reviewedAt:string|null}
 interface Publication {id:string;courseId:number;draftId:string;contentRevision:number;runtimeHash:string;runtimeSnapshot:unknown;receipt:any}
 async function manager(authority:TrainingAuthorityContext,scope:{studyId:number;siteId?:number}){await inspectImpactSource(authority,scope,[]);}
 function checkDraft(row:Draft){validateMaterialDraft(row.request);if(row.requestHash!==hash(row.request))fail('Retained material draft integrity failed');return row;}
 async function draftById(client:Pick<TransactionClient,'queryOne'>,draftId:string):Promise<Draft>{if(!uuid(draftId))fail('Invalid material draft identity',400);const row=await client.queryOne<Draft>('SELECT * FROM acc_training_material_drafts WHERE id=$1',[draftId]);if(!row)fail('Material draft not found',404);return checkDraft(row);}
-async function checkPublication(client:Pick<TransactionClient,'queryOne'>,pub:Publication){const draft=await draftById(client,pub.draftId),r=pub.receipt;
+async function checkPublication(client:Pick<TransactionClient,'queryOne'>,pub:Publication,live=false){const draft=await draftById(client,pub.draftId),r=pub.receipt;
+ if(live)await currentRights(draft.request);
  if(!r||r.schemaVersion!=='training-material-publication/1'||draft.status!=='published'||draft.createdBy===draft.reviewedBy||r.courseVersion!==draft.request.material.version||r.clinicalAdequacyClaimed!==false
   ||hash(pub.runtimeSnapshot)!==pub.runtimeHash||r.runtimeHash!==pub.runtimeHash||r.publicationId!==pub.id||r.courseId!==pub.courseId||draft.courseId!==pub.courseId||r.draftId!==draft.id||r.requestHash!==draft.requestHash
   ||r.contentRevision!==pub.contentRevision||hash(r.source)!==hash(draft.request.source)||r.authorUserId!==draft.createdBy||r.reviewerUserId!==draft.reviewedBy||r.reviewReason!==draft.reviewReason
@@ -71,10 +93,11 @@ export async function getMaterialDraft(authority:TrainingAuthorityContext,draftI
  return {...row,history,sourceCurrent,currentDraftId:course?.materialDraftId??null,currentContentRevision:course?.contentRevision??null,publication:publication?.receipt??null};
 }
 export async function listMaterialDrafts(authority:TrainingAuthorityContext,scope:{studyId:number;siteId?:number}){await manager(authority,scope);const rows=(await query<Draft>('SELECT d.* FROM acc_training_material_drafts d JOIN acc_training_courses c ON c.id=d.course_id WHERE c.material_scope=$1::jsonb ORDER BY d.created_at DESC,d.id LIMIT 501',[JSON.stringify(scope)])).rows;if(rows.length>500)fail('Material history exceeds the complete supported list size',413);return rows.map(checkDraft);}
-export async function proposeMaterialDraft(authority:TrainingAuthorityContext,value:unknown){validateMaterialDraft(value);const requestHash=hash(value);
- return transaction(async client=>{await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`training-material:${authority.actorUserId}:${value.idempotencyKey}`]);
-  const prior=await client.queryOne<Draft>('SELECT * FROM acc_training_material_drafts WHERE created_by=$1 AND idempotency_key=$2',[authority.actorUserId,value.idempotencyKey]);
-  if(prior){checkDraft(prior);if(prior.requestHash!==requestHash)fail('This key names different material');await manager(authority,prior.request.source.scope);return prior;}
+async function retainDraft(authority:TrainingAuthorityContext,key:string,matching:(prior:Draft)=>boolean,prepare:()=>Promise<TrainingMaterialDraftRequest>){
+ return transaction(async client=>{await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`training-material:${authority.actorUserId}:${key.toLowerCase()}`]);
+  const prior=await client.queryOne<Draft>('SELECT * FROM acc_training_material_drafts WHERE created_by=$1 AND idempotency_key=$2',[authority.actorUserId,key]);
+  if(prior){checkDraft(prior);if(!matching(prior))fail('This key names different material');await manager(authority,prior.request.source.scope);return prior;}
+  const value={...await prepare()};validateMaterialDraft(value);
   const observed=await observeMaterialSource(authority,value.source);let course:TrainingCourse|null;
   if(value.courseId===null){if(value.expectedContentRevision!==0||value.expectedDraftId!==null)fail('A new course has no previous head',400);
    course=await client.queryOne<TrainingCourse>(`INSERT INTO acc_training_courses(course_code,course_name,version,passing_score,required_for_roles,active,created_by,material_scope)
@@ -82,12 +105,32 @@ export async function proposeMaterialDraft(authority:TrainingAuthorityContext,va
   }else{course=await client.queryOne<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id=$1 FOR UPDATE',[value.courseId]);
    if(!course?.materialScope||hash(course.materialScope)!==hash(value.source.scope))fail('Select a governed course in this exact scope');
    if(course.contentRevision!==value.expectedContentRevision||course.materialDraftId!==value.expectedDraftId)fail('Course or draft head changed; reload before authoring');
-   if(course.courseCode!==value.material.courseCode)fail('Course code is immutable; author a separate course',400);}
+   if(course.courseCode!==value.material.courseCode)fail('Course code is immutable; author a separate course',400);
+   if(course.materialDraftId&&!value.provenance){
+     const prior=await draftById(client,course.materialDraftId),provenance=prior.request.provenance;
+     if(provenance){
+       if(hash(prior.request.source)!==hash(value.source))fail('Correct the assisted release against its retained sources or author a new governed course');
+       value.provenance={...provenance,outputHash:hash(value.material),correctedFrom:{draftId:prior.id,requestHash:prior.requestHash,outputHash:provenance.outputHash}};
+       await currentRights(value);
+     }
+   }
+  }
+  validateMaterialDraft(value);const requestHash=hash(value);
   if(!course)fail('Course could not be retained');await observeMaterialSource(authority,value.source,{authorityHash:observed.authorityHash});
   const row=await client.queryOne<Draft>(`INSERT INTO acc_training_material_drafts(id,course_id,created_by,idempotency_key,request,request_hash,author_authority_hash,status)
    VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,'draft') RETURNING *`,[randomUUID(),course.id,authority.actorUserId,value.idempotencyKey,JSON.stringify(value),requestHash,observed.authorityHash]);
   await client.query('UPDATE acc_training_courses SET material_draft_id=$2 WHERE id=$1',[course.id,row!.id]);await event(client,row!,authority.actorUserId,'training_material_drafted');return row!;
  });
+}
+export async function proposeMaterialDraft(authority:TrainingAuthorityContext,value:unknown){
+ validateMaterialDraft(value);if(value.provenance!==undefined)fail('Authoring provenance is recorded by the service',400);
+ return retainDraft(authority,value.idempotencyKey,prior=>{
+  if(!prior.request.provenance?.correctedFrom)return prior.requestHash===hash(value);
+  const {provenance:_from,...manual}=prior.request;return hash(manual)===hash(value);
+ },async()=>value);
+}
+export async function retainAssistedMaterial(authority:TrainingAuthorityContext,input:TrainingAuthoringRequest,generate:()=>Promise<TrainingMaterialDraftRequest>){
+ return retainDraft(authority,input.idempotencyKey,prior=>!prior.request.provenance?.correctedFrom&&prior.request.provenance?.requestHash===hash(input),generate);
 }
 /** An accepted review with an EDC signature receipt also binds the reviewer's Part 11 approval of the exact draft in
  * the same transaction; without one it is the existing authenticated review. A rejection cannot be signed here. */
@@ -103,6 +146,7 @@ export async function reviewMaterialDraft(authority:TrainingAuthorityContext,dra
   if(course.materialDraftId!==row.id||row.revision!==input.expectedRevision||row.requestHash!==input.requestHash||row.status!=='draft')fail('The exact current unreviewed draft is required');
   const signed=receipt?await approvalSubject(client,authority,row,course.materialDraftId):undefined;
   if(receipt&&signed)checkSignedDecision(receipt,'material-approval',authority.actorUserId,signed.subjectHash);
+  if(input.accepted)await currentRights(row.request);
   const observed=input.accepted?await observeMaterialSource(authority,row.request.source):null;
   const updated=await client.queryOne<Draft>(`UPDATE acc_training_material_drafts SET status=$2,revision=revision+1,reviewed_by=$3,review_authority_hash=$4,review_reason=$5,reviewed_at=NOW() WHERE id=$1 RETURNING *`,[draftId,input.accepted?'reviewed':'rejected',authority.actorUserId,observed?.authorityHash??null,input.reason]);
   if(observed)await observeMaterialSource(authority,row.request.source,{authorityHash:observed.authorityHash});await event(client,updated!,authority.actorUserId,input.accepted?'training_material_reviewed':'training_material_rejected');
@@ -161,7 +205,7 @@ export async function materialRuntimeSnapshot(client:Pick<TransactionClient,'que
  questions:(await client.query('SELECT id,question_text,question_type,options,explanation,order_index,active FROM acc_training_questions WHERE course_id=$1 ORDER BY order_index,id',[course.id])).rows};}
 export async function publishedMaterial(client:Pick<TransactionClient,'query'|'queryOne'>,course:TrainingCourse):Promise<Publication|null>{if(!course.materialScope)return null;
  const pub=course.materialPublicationId?await client.queryOne<Publication>('SELECT * FROM acc_training_material_publications WHERE id=$1 AND course_id=$2',[course.materialPublicationId,course.id]):null;
- if(!pub||pub.contentRevision!==course.contentRevision||pub.runtimeHash!==hash(await materialRuntimeSnapshot(client,course)))fail('The exact reviewed course publication is unavailable; ask the training manager to reassess it');return checkPublication(client,pub);
+ if(!pub||pub.contentRevision!==course.contentRevision||pub.runtimeHash!==hash(await materialRuntimeSnapshot(client,course)))fail('The exact reviewed course publication is unavailable; ask the training manager to reassess it');return checkPublication(client,pub,true);
 }
 export async function publishMaterialDraft(authority:TrainingAuthorityContext,draftId:string,input:unknown){exact(input,['expectedRevision','requestHash']);if(!id(input.expectedRevision))fail('Exact reviewed revision required',400);
  return transaction(async client=>{const {course,row}=await locked(client,draftId);await manager(authority,row.request.source.scope);
@@ -173,9 +217,11 @@ export async function publishMaterialDraft(authority:TrainingAuthorityContext,dr
   const approval=bindingFor(await signatureBindings(client,{recordIds:[],draftIds:[row.id]}),'material-approval',{draftId:row.id});
   if(approval&&approval.signerUserId!==row.reviewedBy)fail('Retained material approval signature does not name the reviewer');
   const opts={authorityHash:row.authorAuthorityHash,reviewer:{userId:row.reviewedBy,authorityHash:row.reviewAuthorityHash}};
-  await observeMaterialSource(authority,row.request.source,opts);const m=row.request.material;
+  await observeMaterialSource(authority,row.request.source,opts);await currentRights(row.request);const m=row.request.material;
+  const provenance=row.request.provenance;
+  const credit=provenance?'<p>'+escape(provenance.objective)+'</p><ul>'+provenance.sources.map(s=>'<li>'+escape(s.attribution)+' · '+escape(s.license)+' · '+escape(s.accessibility)+'</li>').join('')+'</ul>':'';
   await client.query('DELETE FROM acc_training_slides WHERE course_id=$1',[course.id]);await client.query('DELETE FROM acc_training_questions WHERE course_id=$1',[course.id]);
-  for(const [i,l] of m.lessons.entries())await client.query("INSERT INTO acc_training_slides(course_id,title,content,slide_type,order_index) VALUES($1,$2,$3,'text',$4)",[course.id,l.title,materialLessonHtml(l),i]);
+  for(const [i,l] of m.lessons.entries())await client.query("INSERT INTO acc_training_slides(course_id,title,content,slide_type,order_index) VALUES($1,$2,$3,'text',$4)",[course.id,l.title,materialLessonHtml(l)+credit,i]);
   for(const [i,q] of m.questions.entries())await client.query('INSERT INTO acc_training_questions(course_id,question_text,question_type,options,explanation,order_index) VALUES($1,$2,$3,$4::jsonb,$5,$6)',[course.id,q.questionText,q.questionType,JSON.stringify(q.options),q.explanation,i]);
   const current=await client.queryOne<TrainingCourse>(`UPDATE acc_training_courses SET course_name=$2,description=$3,version=$4,passing_score=$5,duration_minutes=$6,
    validity_period_days=$7,active=$8,required_for_roles='[]'::jsonb,regulatory_reference=NULL,updated_at=NOW() WHERE id=$1 RETURNING *`,[course.id,m.courseName,m.description,m.version,m.passingScore,m.durationMinutes,m.validityPeriodDays,m.active]);
@@ -184,7 +230,7 @@ export async function publishMaterialDraft(authority:TrainingAuthorityContext,dr
    reviewSignature:approval?{signatureId:approval.signatureId,subjectHash:approval.subjectHash}:null};
   await client.query('INSERT INTO acc_training_material_publications(id,course_id,draft_id,content_revision,runtime_hash,runtime_snapshot,receipt) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)',[publicationId,course.id,row.id,current!.contentRevision,receipt.runtimeHash,JSON.stringify(runtime),JSON.stringify(receipt)]);
   await client.query('UPDATE acc_training_courses SET material_publication_id=$2 WHERE id=$1',[course.id,publicationId]);
-  await observeMaterialSource(authority,row.request.source,opts);
+  await observeMaterialSource(authority,row.request.source,opts);await currentRights(row.request);
   const updated=await client.queryOne<Draft>("UPDATE acc_training_material_drafts SET status='published',revision=revision+1 WHERE id=$1 RETURNING *",[row.id]);await event(client,updated!,authority.actorUserId,'training_material_published');return {draft:updated!,publication:receipt,replay:false};
  });
 }
@@ -195,7 +241,14 @@ export async function observePublication(authority:TrainingAuthorityContext,pub:
 /** Callers must supply real authenticated context for governed material; legacy
  * generic courses keep their existing behavior and gain no invented approval. */
 export async function assertMaterialUse(authority:TrainingAuthorityContext|undefined,client:Pick<TransactionClient,'query'|'queryOne'>,course:TrainingCourse,learner?:{userId:number;scope:TrainingObligationScope}){
+ if(unreviewedRegulatedSeed(course))throw problem(409,'TRAINING_SOURCE_REVIEW_REQUIRED','This seed release requires independent source review before training');
+ if(course.portableReleaseHash){
+   const check=authority?.portableAccess??authority?.programLearner?.requireCourse;
+   if(!check)fail('An active program curriculum is required for this content',403);
+   await check(client,course.id);
+ }
  if(!course.materialScope)return;if(!authority)fail('Authenticated material scope is required',403);const pub=(await publishedMaterial(client,course))!;
+
  const source=pub.receipt.source as TrainingMaterialSource;
  if(learner){const observed=await observePublication(authority,pub,learner);course.materialReady=true;return hash({publicationId:pub.id,observed,learner});}
  const assigned=(await client.query<TrainingObligation>("SELECT * FROM acc_training_obligations WHERE user_id=$1 AND course_id=$2 AND status='assigned' ORDER BY id",[authority.actorUserId,course.id])).rows;
@@ -204,7 +257,10 @@ export async function assertMaterialUse(authority:TrainingAuthorityContext|undef
  // are available only from the separately authorized draft endpoint.
  const observed=await observeMaterialSource(authority,source);course.materialReady=true;return hash({publicationId:pub.id,observed});
 }
-export async function materialCourseVisible(authority:TrainingAuthorityContext|undefined,course:TrainingCourse){if(!course.materialScope)return true;if(!authority)return false;
+export async function materialCourseVisible(authority:TrainingAuthorityContext|undefined,course:TrainingCourse){
+ if(course.portableReleaseHash||unreviewedRegulatedSeed(course)){if(!authority)return false;try{await assertMaterialUse(authority,database,course);return true;}
+  catch(e){if([403,409].includes((e as {statusCode?:number}).statusCode??0))return false;throw e;}}
+ if(!course.materialScope)return true;if(!authority)return false;
  const own=(await query<TrainingObligation>('SELECT * FROM acc_training_obligations WHERE user_id=$1 AND course_id=$2 AND status=$3',[authority.actorUserId,course.id,'assigned'])).rows;
  for(const row of own){try{const scope=await resolveObligationScope(authority,'obligations:read',row.userId,row.scope);if(scope.eligible&&scope.roles.includes(row.role))return true;}catch(e){if(![403,409].includes((e as any).statusCode))throw e;}}
  try{await manager(authority,course.materialScope);return true;}catch(e){if((e as any).statusCode===403)return false;throw e;}}

@@ -6,7 +6,7 @@ function toCamelCase(str: string): string {
   return str.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
 }
 
-function camelizeRows<T>(rows: Record<string, unknown>[]): T[] {
+export function camelizeRows<T>(rows: Record<string, unknown>[]): T[] {
   return rows.map((row) => {
     const camelized: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(row)) {

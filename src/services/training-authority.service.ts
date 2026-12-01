@@ -8,6 +8,9 @@ export interface TrainingAuthorityContext {
   readonly actorUserId: number;
   readonly accessToken: string;
   readonly signal?: AbortSignal;
+  readonly portableAccess?:(tx:import('../config/database').TransactionClient,courseId:number,kind?:'quiz')=>Promise<void>;
+  readonly programLearner?:{scopeFingerprint:string;recheck():Promise<void>;
+    requireCourse(tx:import('../config/database').TransactionClient,courseId:number,kind?:'quiz'):Promise<void>};
 }
 export type TrainingAuthorityAction = 'compliance:read' | 'records:read' | 'records:verify' | 'records:expiring';
 export interface TrainingDirectoryFilter { userId?: number; studyId?: number }
@@ -277,6 +280,12 @@ export async function authorizeTrainingTargets(context: TrainingAuthorityContext
 } = {}): Promise<TrainingTargetResult> {
   if (!Array.isArray(userIds) || userIds.some(id => !isId(id)) || new Set(userIds).size !== userIds.length) {
     fail(400, 'Exact unique native user IDs are required', 'TRAINING_AUTHORITY_INVALID_REQUEST');
+  }
+  if(context.programLearner){
+    if(action!=='records:read'||userIds.length!==1||userIds[0]!==context.actorUserId||options.filter||options.users||
+      options.scopeFingerprint!==undefined&&options.scopeFingerprint!==context.programLearner.scopeFingerprint)fail(403,'Program learners can only read their own assessment');
+    await context.programLearner.recheck();
+    return {scopeFingerprint:context.programLearner.scopeFingerprint,decisions:[{userId:context.actorUserId,allowed:true}]};
   }
   const filter = filterValue(options.filter);
   if (options.scopeFingerprint !== undefined && !HASH.test(options.scopeFingerprint)) invalid();

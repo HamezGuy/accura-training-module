@@ -341,7 +341,7 @@ describe('TrainingService', () => {
         rowCount: 1,
       }).mockResolvedValueOnce({ rows: [], rowCount: 0 });
       await expect(trainingService.checkUserCompliance(77, authority)).resolves.toEqual({
-        userId: 77, isCompliant: false, missingCount: 1, expiredCount: 0,
+        userId: 77, isCompliant: false, applicability:'applicable',missingCount: 1, expiredCount: 0,
       });
     });
   });

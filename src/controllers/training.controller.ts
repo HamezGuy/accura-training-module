@@ -284,6 +284,7 @@ export async function getComplianceStatus(req: AuthRequest, res: Response): Prom
     completed: s.completed,
     expired: s.expired,
     pending: s.pending,
+    applicability:s.applicability,
     compliancePercentage: s.compliancePercentage,
     isCompliant: s.isCompliant,
     missingCourses: s.missingCourses,
@@ -309,6 +310,7 @@ export async function checkCompliance(req: AuthRequest, res: Response): Promise<
 
   const dto: TrainingComplianceCheck = {
     userId: result.userId,
+    applicability:result.applicability,
     isCompliant: result.isCompliant,
     missingCount: result.missingCount,
     expiredCount: result.expiredCount,

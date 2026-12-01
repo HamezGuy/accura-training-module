@@ -3,6 +3,7 @@ import { logger } from '../config/logger';
 
 export interface ApiError extends Error {
   statusCode?: number;
+  code?: string;
 }
 
 export function errorHandler(err: ApiError, _req: Request, res: Response, _next: NextFunction): void {
@@ -15,6 +16,7 @@ export function errorHandler(err: ApiError, _req: Request, res: Response, _next:
 
   res.status(statusCode).json({
     success: false,
+    ...(statusCode<500||statusCode===503 ? (typeof err.code==='string'&&/^TRAINING_[A-Z_]{1,80}$/.test(err.code)?{code:err.code}:{}) : {}),
     message,
   });
 }

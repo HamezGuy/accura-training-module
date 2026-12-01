@@ -39,6 +39,7 @@ function requireEnv(key: string): string {
 }
 
 function authorityConfig(): EnvironmentConfig['authority'] {
+  if(process.env.TRAINING_PROGRAM_POLICY&&JSON.parse(process.env.TRAINING_PROGRAM_POLICY).mode==='introspection')return {baseUrl:'',timeoutMs:10000};
   const value = requireEnv('ACCURA_API_URL');
   let url: URL;
   try { url = new URL(value); }

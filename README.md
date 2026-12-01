@@ -19,7 +19,9 @@ Standalone Express/TypeScript service owning the `acc_training_*` tables. Native
 
 The auth-core dependency is a checked-in immutable package in `vendor/`, built from unchanged source revision `d9758e5aebc66462a1a43b34784fb2ded0eb87a2`. Its receipt records source and package hashes; all 24 runtime/type/map files matched the previously installed package byte for byte. The lockfile and Dockerfile consume that artifact, so the training image does not need Git or an adjacent auth-core checkout. This packaging qualification does not claim a completed container build or deployment.
 
-The current EDC API does not mount this standalone service or its training gate, and the EDC frontend training screens are not present. The API production compose file nevertheless defines a separate training container and publishes port 3002. This is a configured deployment path, not evidence that a running deployment was checked. These changes improve standalone readiness; they do not integrate a clinical workflow gate.
+The EDC API implements the training proxy and native duty checks. The EDC frontend includes learner and management screens. Production qualification must identify the actual running image, ingress path, approved duty policy and any active waivers.
+
+[Portable deployment, program APIs and governed AI drafting](docs/portable-training.md)
 
 Each protected request uses the pinned `@accura-trial/auth-core` `AccuraAuthClient` to call native `GET /api/auth/verify`. This satellite does not receive `JWT_SECRET` or verify signatures locally. When deploying this version, remove the previous `JWT_SECRET` value from the training service's environment; the native API retains its own signing secret. No secret rotation or deployment is performed by these changes. There is no cache or local-only fallback. Unverified token decoding supplies only a positive user ID for comparison with the returned identity; it never authorizes a request. Authorization uses the current native username, role and organization memberships.
 

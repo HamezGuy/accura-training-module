@@ -1,0 +1,12 @@
+{
+  "contract": "edc-study-contract-package/1",
+  "packageName": "@accura-trial/shared-types",
+  "version": "0.2.0",
+  "filename": "accura-trial-shared-types-0.2.0.e03137521a028248.tgz",
+  "byteLength": 4960657,
+  "sha256": "e03137521a0282485b1dceb11a05f50c002acf8bd5f2e408d560fb0a786a40a6",
+  "integrity": "sha512-SGOiqcrgKngPW7/Gbs6192IeMPK1Nb6/h9z2+TfxN5BTr4zZHl/yiFUXJZOuXIgE4CbJZmGpiTdAVgq4VQ/fxw==",
+  "sourceTreeSha256": "3151aee5e70236bda536665f0bc733f357b25a81f651427a633ab2aae6d0a740",
+  "runtimeTreeSha256": "2404972b84bdddde869bb236c8973ee41b32d81f41d6ec163efffc50fe3627db",
+  "manifestSha256": "5dbca05990c630f213eb1ca26d8a40134ae21ece3ac9002b173b1ae09db34923"
+}

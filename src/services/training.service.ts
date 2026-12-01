@@ -7,6 +7,7 @@ import { generateCertificateNumber, calculateExpirationDate } from './certificat
 import { getObligations } from './training-obligations.service';
 import { authorizeTrainingTargets, readTrainingDirectory, revalidateTrainingDirectory, resolveObligationScope, resolveSignature, TrainingAuthorityContext } from './training-authority.service';
 import {assertMaterialUse,materialCourseVisible} from './training-materials.service';
+import {unreviewedRegulatedSeed} from './training-seed-review';
 import {bindingFor,bindingStatus,bindSignatureReceipt,checkSignedDecision,readSignatureReceipt,recordDecisionSubject,signatureAuditDetails,signatureBindings,signatureContext} from './training-signatures.service';
 import {recordEffortInterval} from './training-effort.service';
 import {randomUUID} from 'node:crypto';
@@ -32,6 +33,7 @@ import {
 const database: TransactionClient = { query, queryOne };
 
 async function recheckMaterialUse(initial: string | undefined, authority: TrainingAuthorityContext | undefined, client: TransactionClient, course: TrainingCourse, learner?: {userId:number;scope:import('../types/training.types').TrainingObligationScope}) {
+  if(authority?.programLearner){await authority.programLearner.recheck();await authority.programLearner.requireCourse(client,course.id);}
   if (initial !== await assertMaterialUse(authority, client, course, learner)) {
     throw Object.assign(new Error('Training material or current authority changed during the request; retry'), {statusCode:409});
   }
@@ -95,7 +97,7 @@ export async function getCourseById(
   );
 
   if (!course) return null;
-  if(course.materialScope)await assertMaterialUse(authority,client,course);
+  if(course.materialScope||course.portableReleaseHash||unreviewedRegulatedSeed(course))await assertMaterialUse(authority,client,course);
 
   if (includeQuestions) {
     const { rows: questions } = await client.query<TrainingQuizQuestion>(
@@ -157,7 +159,7 @@ export async function updateCourse(
   if(dto.requiredForRoles!==undefined)canonicalCourseRoles(dto.requiredForRoles,400);
   const retained=await client.queryOne<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id=$1 FOR UPDATE',[courseId]);
   if(!retained)return null;
-  if(retained?.materialScope)throw Object.assign(new Error('Governed material changes require a new independently reviewed draft'),{statusCode:409});
+  if(retained?.materialScope||retained.portableReleaseHash)throw Object.assign(new Error('Governed material changes require a new independently reviewed release'),{statusCode:409});
   const setClauses: string[] = [];
   const params: unknown[] = [];
   let paramIdx = 1;
@@ -214,7 +216,12 @@ export async function addQuestions(
   client: TransactionClient = database
 ): Promise<TrainingQuizQuestion[]> {
   const retained=await client.queryOne<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id=$1 FOR UPDATE',[courseId]);
-  if(retained?.materialScope)throw Object.assign(new Error('Governed questions must be published from the reviewed material draft'),{statusCode:409});
+  if(retained?.materialScope||retained?.portableReleaseHash)throw Object.assign(new Error('Governed questions must be published from the reviewed material release'),{statusCode:409});
+  for(const q of questions){
+    const keys=q.options.filter(o=>o.isCorrect===true);
+    if(!keys.length||q.questionType!=='multi_select'&&keys.length!==1||q.questionType==='true_false'&&q.options.length!==2
+      ||new Set(q.options.map(o=>o.text.trim())).size!==q.options.length)throw Object.assign(new Error('An unambiguous answer key is required'),{statusCode:400});
+  }
   const results: TrainingQuizQuestion[] = [];
 
   for (const q of questions) {
@@ -261,6 +268,7 @@ export async function startTraining(userId: number, courseId: number, client?: T
   if (!client) return transaction(tx => startTraining(userId, courseId, tx, expectedRevision,authority));
   requireUserId(userId);
   requireUserId(courseId);
+  await authority?.programLearner?.requireCourse(client,courseId);
   const course = await client.queryOne<TrainingCourse>(
     'SELECT * FROM acc_training_courses WHERE id = $1 AND active = true FOR SHARE',
     [courseId]
@@ -269,6 +277,7 @@ export async function startTraining(userId: number, courseId: number, client?: T
   if (!course) {
     throw Object.assign(new Error('Course not found or inactive'), { statusCode: 404 });
   }
+  if(course.portableReleaseHash)await (authority?.portableAccess??authority?.programLearner?.requireCourse)?.(client,course.id,'quiz');
   if(course.materialScope){if(authority?.actorUserId!==userId)throw Object.assign(new Error('Start governed training only for the authenticated learner'),{statusCode:403});
     await client.query("SELECT id FROM acc_training_obligations WHERE user_id=$1 AND course_id=$2 AND status='assigned' ORDER BY id FOR SHARE",[userId,courseId]);}
   const materialProof = await assertMaterialUse(authority,client,course);
@@ -372,6 +381,8 @@ export async function submitQuiz(
   }
   if(!course?.active||record.status!=='in_progress'||record.assessmentCycleId!==submission.cycleId||expectedRevision!==course.contentRevision
     ||record.contentRevision!==course.contentRevision||record.courseVersion!==course.version)throw Object.assign(new Error('Start or restart the current training content before submitting this quiz'),{statusCode:409});
+  await authority?.programLearner?.requireCourse(client,courseId);
+  if(course.portableReleaseHash)await (authority?.portableAccess??authority?.programLearner?.requireCourse)?.(client,course.id,'quiz');
   verifyAssessmentRows(history,record);
   const materialProof=await assertMaterialUse(authority,client,course);
   const assignments:Array<{obligation:TrainingObligation;observation:Awaited<ReturnType<typeof resolveObligationScope>>}>=[];
@@ -385,7 +396,7 @@ export async function submitQuiz(
   const assessedAt=new Date().toISOString();
   const result:TrainingQuizResult={...graded.result,...(graded.result.passed?{
     certificateNumber:generateCertificateNumber(course.courseCode,userId),expirationDate:calculateExpirationDate(course.validityPeriodDays).toISOString()}: {})};
-  const receipt=sealAssessment({schemaVersion:'training-assessment/1',id:randomUUID(),grader:'exact-option-set/1',actorUserId:userId,
+  const receipt=sealAssessment({schemaVersion:'training-assessment/1',id:randomUUID(),grader:'exact-option-set/2',actorUserId:userId,
     recordId:record.id,courseId,cycleId:submission.cycleId,attemptNumber:record.attempts+1,requestId:submission.requestId,requestHash,
     contentRevision:course.contentRevision!,courseVersion:course.version,contentHash:assessmentContentHash(snapshot),startedAt:new Date(record.startedAt!).toISOString(),assessedAt,
     answers:canonicalAnswers(answers),grades:graded.grades,result,materialProof:materialProof??null,assignments,authorityFingerprint:admission.scopeFingerprint});
@@ -681,7 +692,7 @@ export async function getComplianceStatus(authority: TrainingAuthorityContext, o
     const completedIds = new Set<number>(), expiredIds = new Set<number>();
     for (const course of requiredCourses) {
       const record = byCourse.get(course.id);
-      if (!record) continue;
+      if (!record||unreviewedRegulatedSeed(course)) continue;
       // An old, unbound or changed-content completion cannot satisfy today's requirement.
       if (!Number.isSafeInteger(course.contentRevision) || Number(course.contentRevision) < 1
           || record.contentRevision !== course.contentRevision || record.courseVersion !== course.version) continue;
@@ -698,14 +709,15 @@ export async function getComplianceStatus(authority: TrainingAuthorityContext, o
     }));
     const totalRequired = requiredCourses.length, completed = completedIds.size, expired = expiredIds.size;
     const obligations = (await getObligations(authority, user.userId)).filter(row => row.status === 'assigned'
-      && (options?.studyId === undefined || row.scope.studyId === options.studyId || row.scope.siteId === options.studyId));
+      && (options?.studyId === undefined || row.scope.studyId === options.studyId));
     const completedObligations = obligations.filter(row => row.readiness === 'complete').length;
     const allRequired = totalRequired + obligations.length;
     statuses.push({
       userId: user.userId, username: user.username, userFullName: `${user.firstName} ${user.lastName}`.trim(),
       role: role.name, totalRequired, completed, expired, pending: totalRequired - completed - expired,
-      compliancePercentage: allRequired ? Math.round((completed + completedObligations) / allRequired * 100) : 100,
-      isCompliant: completed === totalRequired && completedObligations === obligations.length, missingCourses,
+      applicability: allRequired ? 'applicable' : 'not_applicable',
+      compliancePercentage: allRequired ? Math.round((completed + completedObligations) / allRequired * 100) : null,
+      isCompliant: allRequired>0 && completed === totalRequired && completedObligations === obligations.length, missingCourses,
       totalObligations: obligations.length, completedObligations, overdueObligations: obligations.filter(row => row.overdue).length,
     });
   }
@@ -787,6 +799,7 @@ export async function checkUserCompliance(userId: number, authority: TrainingAut
   return {
     userId,
     isCompliant: status.isCompliant,
+    applicability:status.applicability,
     missingCount: status.missingCourses.length + (status.totalObligations ?? 0) - (status.completedObligations ?? 0),
     expiredCount: status.expired,
   };
@@ -838,6 +851,7 @@ export interface CourseContentResponse {
 
 export async function getCourseContent(courseId: number, client?: TransactionClient,authority?:TrainingAuthorityContext): Promise<CourseContentResponse | null> {
   if (!client) return transaction(tx => getCourseContent(courseId, tx,authority));
+  await authority?.programLearner?.requireCourse(client,courseId);
   const course = await client.queryOne<TrainingCourse>(
     'SELECT * FROM acc_training_courses WHERE id = $1 AND active = true FOR SHARE',
     [courseId]
