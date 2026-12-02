@@ -17,7 +17,7 @@ import {createTrainingRoutes} from '../../src/routes/training.routes';
 import {productionProgram} from '../../src/routes/training-program.routes';
 import {errorHandler} from '../../src/middleware/errorHandler.middleware';
 import {trainingEvidenceHash as hash} from '../../src/services/audit.service';
-import {IntrospectedProgramIdentity,bindProgramDatabase,programPolicy,programScope,type ProgramPolicy} from '../../src/services/training-program';
+import {IntrospectedProgramIdentity,bindProgramDatabase,postgresPeople,programPolicy,programScope,type ProgramPolicy} from '../../src/services/training-program';
 import {installPortableReleases,portableContentDigest,type PortableRelease} from '../../src/services/training-portable-releases';
 import {sourceSha} from '../../src/services/training-source-rights';
 import {gradeAssessment,verifyAssessmentRows,sealAssessment,assessmentContentHash,assessmentReference,assessmentRequestHash,type AssessmentHistoryRow,type AssessmentSnapshot} from '../../src/services/training-assessment-evidence';
@@ -99,6 +99,13 @@ test('two public hosts retain the same course with distinct people, scoped polic
  const n=(await get(native,'/program/self',edc).expect(200)).body.data;
  const s=(await get(work,'/program/self?userId=99&tenant=other',learner).expect(200)).body.data;
  expect(s.subject).toBe(n.subject);expect(s.personId).not.toBe(n.personId);
+ // N-02: the EDC host's surrogate is its verified native user ID; the other host's is drawn by its own installation once
+ // and reused. Each surrogate is installation-local, so the same subject or integer on two hosts never merges people.
+ expect(n.learnerId).toBe(7);expect(Number.isSafeInteger(s.learnerId)).toBe(true);expect(s.personId).toMatch(/^[a-f0-9-]{36}$/);
+ expect((await get(work,'/program/self',learner).expect(200)).body.data).toMatchObject({learnerId:s.learnerId,personId:s.personId});
+ await expect(mockSession.run(shopDb,()=>postgresPeople.resolve(policy('introspection'),'7',7))).rejects.toMatchObject({code:'TRAINING_IDENTITY_CONFLICT'});
+ await expect(mockSession.run(nativeDb,()=>postgresPeople.resolve(policy('edc'),'7'))).rejects.toMatchObject({code:'TRAINING_IDENTITY_CONFLICT'});
+ await expect(mockSession.run(nativeDb,()=>postgresPeople.resolve(policy('edc'),'8',7))).rejects.toMatchObject({code:'TRAINING_IDENTITY_CONFLICT'});
  const items=async(api:typeof work,token:string)=>(await get(api,'/program/curriculum',token).expect(200)).body.data.items as Array<{courseId:number;contentHash:string;passingScore:number;validityPeriodDays:number;availability:string;credit:string;linkOut?:string}>;
  const nativeItems=await items(native,edc),shopItems=await items(work,learner);
  expect(nativeItems[0].contentHash).toBe(shopItems[0].contentHash);expect(nativeItems[0].passingScore).toBe(80);expect(shopItems[0].passingScore).toBe(95);

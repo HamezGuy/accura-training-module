@@ -104,8 +104,21 @@ export async function requireActivePolicy(tx:TransactionClient,p:ProgramPolicy){
   const current=await tx.queryOne<{version:string}>('SELECT version FROM acc_training_active_policy WHERE singleton=true FOR SHARE');
   if(current?.version!==p.policyVersion)throw problem(409,'TRAINING_PROGRAM_CHANGED','Program policy changed. Reopen training on the current host.');
 }
+/** PLAN-26 N-02, the learner-surrogate allocation rule (contracts/training-program-principal-v1.schema.json).
+ * `learnerId` is an installation-local surrogate, never a cross-host identity. An installation is bound to exactly one
+ * program, tenant, host and issuer (acc_training_program_binding), so within it the external subject alone names a
+ * person, and acc_training_program_people maps that subject to one surrogate, uniquely, for good.
+ *  - mode `edc`: the native EDC allocates it. The surrogate is the EDC user ID the native authority verified, the
+ *    subject is its decimal text and personId is `<binding digest>:<id>`; this service never draws one for an EDC host.
+ *  - mode `introspection` (any other host): this installation allocates it from its own sequence on the first verified
+ *    request of a subject; personId is a random UUID. The host's own identifiers are never used as surrogates.
+ * A retry, or concurrent first requests of one subject, reuse the one mapping (advisory lock, ON CONFLICT). Two
+ * installations may hand out the same integer: each surrogate is only meaningful with its installation's binding,
+ * and every record, grant and receipt is read inside one installation, so equal integers never merge people. */
 export const postgresPeople:ProgramPersonStore={
   resolve:(p,subject,nativeId)=>transaction(async tx=>{
+    if(p.mode==='edc'?nativeId===undefined||!isId(nativeId)||subject!==String(nativeId):nativeId!==undefined)
+      throw problem(409,'TRAINING_IDENTITY_CONFLICT','The learner surrogate is allocated by the native EDC for an EDC host and by this installation otherwise');
     await requireActivePolicy(tx,p);
     const scope=await tx.queryOne<{identity:ProgramScope}>('SELECT identity FROM acc_training_program_binding WHERE singleton=true');
     if(!scope||scopeDigest(scope.identity)!==scopeDigest(p))throw problem(503,'TRAINING_PROGRAM_UNAVAILABLE','Program identity binding unavailable');

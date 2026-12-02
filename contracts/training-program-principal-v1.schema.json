@@ -25,16 +25,19 @@
       "maxLength": 400
     },
     "subject": {
+      "description": "The subject the installation's bound issuer verified. Unique within one installation, which is bound to exactly one program, tenant, host and issuer; for an EDC host it is the decimal text of the native EDC user ID.",
       "type": "string",
       "minLength": 1,
       "maxLength": 255
     },
     "personId": {
+      "description": "The person reference outside the installation: '<binding digest>:<EDC user ID>' for an EDC host, otherwise a random UUID allocated once by the installation.",
       "type": "string",
       "minLength": 1,
       "maxLength": 160
     },
     "learnerId": {
+      "description": "Installation-local learner surrogate, never a cross-host identity (PLAN-26 N-02). For an EDC host the native EDC allocates it: it is the verified EDC user ID. For any other host this installation allocates it from its own sequence on the first verified request of the subject and reuses that one mapping on every retry. Two installations may issue the same integer; it identifies a person only together with the installation's binding, so equal values never merge people or grant access across installations.",
       "type": "integer",
       "minimum": 1,
       "maximum": 2147483647
