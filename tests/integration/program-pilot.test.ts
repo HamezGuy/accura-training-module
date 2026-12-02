@@ -305,3 +305,42 @@ test('the seed catalog imports atomically and inactive, changes nothing on a rer
  await expect(mockSession.run(interrupted,()=>transaction(async tx=>{await importSeedCatalog(tx,catalog);throw Error('interrupted');}))).rejects.toThrow('interrupted');
  expect((await interrupted.query('SELECT count(*)::int AS total FROM acc_training_courses')).rows).toEqual([{total:0}]);
 });
+test('concurrent identical and conflicting submissions leave one durable attempt per key; a failure after grading rolls back whole (L-03)',async()=>{
+ // Engine: PGlite 0.6.1, the real migrations. It runs one session and serializes transactions, so concurrent HTTP
+ // requests interleave at transaction boundaries only: this proves idempotency and atomicity, not row-lock contention.
+ const db=new EmbeddedPostgres();databases.push(db);
+ const api=await appFor(policy('introspection'),db),learner='Bearer learner',root='/api/training';
+ const quiz=(await api.http.get(root+'/program/curriculum').set('Authorization',learner).expect(200)).body.data.items[0].courseId;
+ const content=(await api.http.get(root+'/courses/'+quiz+'/content').set('Authorization',learner).expect(200)).body.data;
+ const started=(await api.http.post(root+'/start/'+quiz).set('Authorization',learner).send({contentRevision:3}).expect(200)).body.data;
+ const body=(requestId:string,option:number)=>({contentRevision:3,recordId:started.id,cycleId:started.assessmentCycleId,requestId,
+   answers:[{questionId:content.questions[0].id,selectedOptions:[option]}]});
+ const submit=(value:object)=>api.http.post(root+'/submit-quiz/'+quiz).set('Authorization',learner).send(value);
+ const durable=async()=>(await db.query<{attempts:number;certificates:number;audits:number}>(`SELECT
+   (SELECT count(*)::int FROM acc_training_record_history WHERE event_kind='quiz_attempt') AS attempts,
+   (SELECT count(*)::int FROM acc_training_certificates) AS certificates,
+   (SELECT count(*)::int FROM acc_training_audit_log WHERE action IN('quiz_passed','quiz_failed')) AS audits`)).rows[0];
+ // A failure after grading (the attempt's audit row is refused) leaves no attempt, certificate or record change.
+ await db.exec(`CREATE FUNCTION l03_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit outage'; END $$;
+   CREATE TRIGGER l03_refuse BEFORE INSERT ON acc_training_audit_log FOR EACH ROW EXECUTE FUNCTION l03_refuse()`);
+ const failedKey=randomUUID();
+ await submit(body(failedKey,0)).expect(500);
+ expect(await durable()).toEqual({attempts:0,certificates:0,audits:0});
+ expect((await db.query('SELECT status,attempts,certificate_number FROM acc_training_records WHERE id=$1',[started.id])).rows)
+   .toEqual([{status:'in_progress',attempts:0,certificate_number:null}]);
+ await db.exec('DROP TRIGGER l03_refuse ON acc_training_audit_log');
+ // Two identical requests at once: one records, the other replays it.
+ const same=randomUUID();
+ const twins=await Promise.all([submit(body(same,1)),submit(body(same,1))]);
+ expect(twins.map(r=>r.status)).toEqual([200,200]);expect(twins.map(r=>r.body.data.replayed).sort()).toEqual([false,true]);
+ expect(twins[0].body.data.receipt).toEqual(twins[1].body.data.receipt);
+ // The same key with different answers at once: one is recorded, the other refused.
+ const conflict=randomUUID();
+ const rivals=await Promise.all([submit(body(conflict,1)),submit(body(conflict,0))]);
+ expect(rivals.map(r=>r.status).sort()).toEqual([200,409]);
+ const passWon=rivals.some(r=>r.status===200&&r.body.data.passed);
+ expect(await durable()).toEqual({attempts:2,certificates:passWon?1:0,audits:2});
+ // The rolled-back key left nothing to replay: it records afresh, or is refused because a pass already completed the cycle.
+ const retried=await submit(body(failedKey,0));
+ expect([retried.status,retried.body.data?.replayed]).toEqual(passWon?[409,undefined]:[200,false]);
+});
