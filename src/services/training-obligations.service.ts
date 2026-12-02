@@ -519,7 +519,9 @@ function pinSignatures(bindings:TrainingSignatureBinding[],record:TrainingRecord
  * Remote authority and training reads are current observations, not a distributed transaction.
  * Request /2 carries a /2 policy and is answered in training-duty-readiness/2: each pin cites its signatures, and a
  * pin complete by the /1 rules whose signatures are missing reads signature_required. /1 is answered as before. */
-export async function getDutyReadiness(authority: TrainingAuthorityContext, value: unknown) {
+export async function getDutyReadiness(caller: TrainingAuthorityContext, value: unknown) {
+  // PLAN-26 T-07: every native call of a clinical duty check draws on the readiness budget, never the census one.
+  const authority: TrainingAuthorityContext = { ...caller, budget: 'readiness' };
   exactObject(value, ['schemaVersion', 'nonce', 'policy', 'actorUserId', 'duty', 'armIds']);
   const signed = value.schemaVersion === 'training-duty-readiness-request/2';
   if (!signed && value.schemaVersion !== 'training-duty-readiness-request/1' || typeof value.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(value.nonce)) fail('An exact duty request and fresh nonce are required', 400);

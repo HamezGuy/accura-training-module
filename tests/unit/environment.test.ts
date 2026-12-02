@@ -2,7 +2,7 @@ jest.mock('dotenv', () => ({ config: jest.fn() }));
 
 describe('explicit trusted authentication authority configuration', () => {
   const keys = ['ACCURA_API_URL', 'ACCURA_API_TIMEOUT_MS', 'ACCURA_API_TRANSACTION_TIMEOUT_MS', 'DATABASE_STATEMENT_TIMEOUT_MS',
-    'DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', 'JWT_SECRET', 'NODE_ENV'] as const;
+    'DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', 'TRAINING_AUTHORITY_READINESS_CONCURRENCY', 'TRAINING_AUTHORITY_GENERAL_CONCURRENCY', 'JWT_SECRET', 'NODE_ENV'] as const;
   let original: Partial<Record<typeof keys[number], string>>;
   beforeEach(() => {
     original = {};
@@ -59,6 +59,18 @@ describe('explicit trusted authentication authority configuration', () => {
     process.env['ACCURA_API_TIMEOUT_MS'] = '2000';
     jest.resetModules();
     expect(load().authority.transactionTimeoutMs).toBe(2000);
+  });
+  test('sizes the readiness and general authority budgets separately (PLAN-26 T-07)', () => {
+    process.env['ACCURA_API_URL'] = 'http://localhost:3000';
+    expect(load().authorityBudgets).toEqual({ readiness: 4, general: 4 });
+    process.env['TRAINING_AUTHORITY_READINESS_CONCURRENCY'] = '12';
+    jest.resetModules();
+    expect(load().authorityBudgets).toEqual({ readiness: 12, general: 4 });
+    for (const invalid of ['0', '65', '2.5', 'many']) {
+      process.env['TRAINING_AUTHORITY_GENERAL_CONCURRENCY'] = invalid;
+      jest.resetModules();
+      expect(load).toThrow('TRAINING_AUTHORITY_GENERAL_CONCURRENCY must be an integer from 1 to 64.');
+    }
   });
   test.each([['DATABASE_STATEMENT_TIMEOUT_MS', '0'], ['DATABASE_STATEMENT_TIMEOUT_MS', '600001'], ['DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', '1.5'],
     ['DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', '5000'], ['ACCURA_API_TRANSACTION_TIMEOUT_MS', '10001'], ['ACCURA_API_TRANSACTION_TIMEOUT_MS', 'soon']])(

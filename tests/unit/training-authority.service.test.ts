@@ -1,6 +1,8 @@
 import { authorizeTrainingTargets, readTrainingDirectory, revalidateTrainingDirectory, TrainingAuthorityTransport } from '../../src/services/training-authority.service';
 
 jest.mock('../../src/config/environment', () => ({ config: { authority: { baseUrl: 'https://authority.invalid', timeoutMs: 100 } } }));
+const mockWarn = jest.fn();
+jest.mock('../../src/config/logger', () => ({ logger: { warn: (...args: unknown[]) => mockWarn(...args) } }));
 
 const context = { actorUserId: 7, accessToken: 'private-native-token' };
 const scope = `sha256:${'a'.repeat(64)}`;
@@ -204,4 +206,40 @@ test('an in-transaction bound longer than the authority timeout is refused as un
   const transport = new TrainingAuthorityTransport({ baseUrl: 'http://127.0.0.1:3000', timeoutMs: 100, transactionTimeoutMs: 101 }, fetcher, () => true);
   await expect(transport.resolve(context, { op: 'targets', action: 'records:read' })).rejects.toMatchObject({ statusCode: 503 });
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+test('duty readiness and general census calls draw on separate budgets, and overload is logged by budget (T-07)', async () => {
+  const finish: Array<() => void> = [];
+  const fetcher = jest.fn().mockImplementation((_url, options) => new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+    finish.push(() => resolve(success({ op: 'targets', action: 'records:read' }, { complete: true, userIds: [], decisions: [] })));
+  }));
+  const transport = new TrainingAuthorityTransport({ baseUrl: 'http://127.0.0.1:3000', timeoutMs: 1000, concurrency: { readiness: 2, general: 2 } }, fetcher, () => false);
+  const general = Array.from({ length: 2 }, () => transport.resolve(context, { op: 'targets', action: 'records:read' }));
+  const census = transport.resolve(context, { op: 'targets', action: 'records:read' });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  // The general budget is full and queued; a clinical readiness call still gets its own slot at once.
+  const readiness = { ...context, budget: 'readiness' as const };
+  const clinical = Array.from({ length: 2 }, () => transport.resolve(readiness, { op: 'targets', action: 'records:read' }));
+  await new Promise(resolve => setImmediate(resolve));
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  finish[2]!(); finish[3]!();
+  await expect(Promise.all(clinical)).resolves.toHaveLength(2);
+  // A readiness slot freed is never handed to the waiting census call.
+  await new Promise(resolve => setImmediate(resolve));
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  finish[0]!();
+  await general[0];
+  await new Promise(resolve => setImmediate(resolve));
+  expect(fetcher).toHaveBeenCalledTimes(5);
+  finish[1]!(); finish[4]!();
+  await Promise.all([general[1], census]);
+  // Overflow of one budget is refused explicitly and logged by budget, never with the request or credential.
+  const full = new TrainingAuthorityTransport({ baseUrl: 'http://127.0.0.1:3000', timeoutMs: 20, concurrency: { readiness: 1 } }, fetcher, () => false);
+  const held = full.resolve(readiness, { op: 'targets', action: 'records:read' }).catch(error => error);
+  await expect(full.resolve(readiness, { op: 'targets', action: 'records:read' })).rejects.toMatchObject({ code: 'TRAINING_AUTHORITY_BUSY' });
+  expect(mockWarn).toHaveBeenCalledWith('Training authority budget refused a call', expect.objectContaining({ budget: 'readiness', reason: 'wait_deadline' }));
+  expect(JSON.stringify(mockWarn.mock.calls)).not.toContain(context.accessToken);
+  expect((await held).statusCode).toBe(503);
 });

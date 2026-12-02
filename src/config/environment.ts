@@ -23,6 +23,11 @@ export interface EnvironmentConfig {
     /** The bound on one authority call made while a database transaction is open: queue wait and reply together. */
     transactionTimeoutMs: number;
   };
+  /** In-flight native authority calls per budget (PLAN-26 T-07): clinical duty readiness and everything else. */
+  authorityBudgets: {
+    readiness: number;
+    general: number;
+  };
   cors: {
     origin: string;
   };
@@ -76,6 +81,14 @@ function transactionTimeout(timeoutMs: number): number {
   return milliseconds('ACCURA_API_TRANSACTION_TIMEOUT_MS', Math.min(5000, timeoutMs), 1, timeoutMs);
 }
 
+/** Each budget holds 4 calls in flight unless sized from a measured load test; 1 to 64. Beyond it calls queue briefly. */
+function authorityBudget(name: string): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return 4;
+  if (!/^[1-9]\d?$/.test(raw) || Number(raw) > 64) throw new Error(`${name} must be an integer from 1 to 64.`);
+  return Number(raw);
+}
+
 function authorityConfig(): EnvironmentConfig['authority'] {
   if(process.env.TRAINING_PROGRAM_POLICY&&JSON.parse(process.env.TRAINING_PROGRAM_POLICY).mode==='introspection')return {baseUrl:'',timeoutMs:10000,transactionTimeoutMs:transactionTimeout(10000)};
   const value = requireEnv('ACCURA_API_URL');
@@ -111,6 +124,10 @@ export const config: EnvironmentConfig = {
     ...databaseDeadlines(authority.transactionTimeoutMs),
   },
   authority,
+  authorityBudgets: {
+    readiness: authorityBudget('TRAINING_AUTHORITY_READINESS_CONCURRENCY'),
+    general: authorityBudget('TRAINING_AUTHORITY_GENERAL_CONCURRENCY'),
+  },
   cors: {
     origin: process.env['CORS_ORIGIN'] || 'http://localhost:4200',
   },

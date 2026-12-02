@@ -1,6 +1,7 @@
 import { getRoleByName, ROLES } from '@accura-trial/auth-core';
 import { config } from '../config/environment';
 import { inDatabaseTransaction } from '../config/transaction-context';
+import { logger } from '../config/logger';
 import type { ReadableStreamDefaultReader } from 'node:stream/web';
 import type { TrainingObligationScope, TrainingImpactSource,TrainingMaterialSource,TrainingSignatureConfirmation,TrainingSignatureDecision,TrainingSignatureReceipt } from '../types/training.types';
 
@@ -9,6 +10,9 @@ export interface TrainingAuthorityContext {
   readonly actorUserId: number;
   readonly accessToken: string;
   readonly signal?: AbortSignal;
+  /** The concurrency budget its authority calls draw on (PLAN-26 T-07): clinical duty readiness has its own, so
+   * census, report and learner calls can never occupy the slots a clinical save waits for. Default `general`. */
+  readonly budget?: AuthorityBudget;
   readonly portableAccess?:(tx:import('../config/database').TransactionClient,courseId:number,kind?:'quiz'|'view')=>Promise<void>;
   readonly programLearner?:{scopeFingerprint:string;recheck():Promise<void>;
     requireCourse(tx:import('../config/database').TransactionClient,courseId:number,kind?:'quiz'|'view'):Promise<void>};
@@ -35,11 +39,11 @@ export interface TrainingTargetResult {
   decisions: Array<{ userId: number; allowed: boolean }>;
 }
 
+export type AuthorityBudget = 'readiness' | 'general';
 const PAGE_SIZE = 200;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
-const MAX_IN_FLIGHT = 4;
-/** Requests beyond MAX_IN_FLIGHT wait for a slot, at most this many at once and no longer than the authority timeout
- * (PLAN-26 T-07): a burst of clinical duty checks queues briefly instead of failing outright. */
+/** Requests beyond a budget's in-flight capacity wait for one of its slots, at most this many at once and no longer
+ * than the call's deadline (PLAN-26 T-07): a burst queues briefly instead of failing outright. */
 const MAX_QUEUED = 64;
 const HASH = /^sha256:[a-f0-9]{64}$/;
 const MAX_NATIVE_ID = 2147483647;
@@ -78,36 +82,45 @@ function matchesFilter(value: unknown, filter: TrainingDirectoryFilter): boolean
     && value.userId === filter.userId && value.studyId === filter.studyId;
 }
 
+interface AuthorityLane { capacity: number; active: number; waiting: Array<{ grant(): void }> }
 /** Fixed-origin transport; credentials never follow redirects or enter errors. */
 export class TrainingAuthorityTransport {
-  private active = 0;
-  private readonly waiting: Array<{ grant(): void }> = [];
-  /** Take a slot now, or wait for one until the deadline or cancellation; overflow and expiry answer BUSY. */
-  private async admit(signal: AbortSignal | undefined, waitMs: number): Promise<void> {
-    if (this.active < MAX_IN_FLIGHT) { this.active += 1; return; }
-    if (this.waiting.length >= MAX_QUEUED) fail(503, 'Training authority is busy; retry the request', 'TRAINING_AUTHORITY_BUSY');
+  private readonly lanes: Record<AuthorityBudget, AuthorityLane>;
+  /** Take a slot of the budget now, or wait for one until the deadline or cancellation; overflow and expiry answer
+   * BUSY and are logged by budget, as an operational count, never with the request. */
+  private async admit(lane: AuthorityLane, budget: AuthorityBudget, signal: AbortSignal | undefined, waitMs: number): Promise<void> {
+    if (lane.active < lane.capacity) { lane.active += 1; return; }
+    const busy = (reason: string) => {
+      logger.warn('Training authority budget refused a call', { budget, reason, active: lane.active, waiting: lane.waiting.length });
+      fail(503, 'Training authority is busy; retry the request', 'TRAINING_AUTHORITY_BUSY');
+    };
+    if (lane.waiting.length >= MAX_QUEUED) busy('queue_full');
     await new Promise<void>((resolve, reject) => {
       const waiter = { grant: () => { settle(); resolve(); } };
       const settle = () => { clearTimeout(timer); signal?.removeEventListener('abort', cancelled); };
-      const leave = (statusCode: number, message: string, code?: string) => {
-        const index = this.waiting.indexOf(waiter);
-        if (index >= 0) this.waiting.splice(index, 1);
+      const leave = (refuse: () => never) => {
+        const index = lane.waiting.indexOf(waiter);
+        if (index >= 0) lane.waiting.splice(index, 1);
         settle();
-        try { fail(statusCode, message, code); } catch (error) { reject(error); }
+        try { refuse(); } catch (error) { reject(error); }
       };
-      const cancelled = () => leave(503, 'Training authority request was cancelled');
-      const timer = setTimeout(() => leave(503, 'Training authority is busy; retry the request', 'TRAINING_AUTHORITY_BUSY'), waitMs);
+      const cancelled = () => leave(() => fail(503, 'Training authority request was cancelled'));
+      const timer = setTimeout(() => leave(() => busy('wait_deadline')), waitMs);
       signal?.addEventListener('abort', cancelled, { once: true });
-      this.waiting.push(waiter);
+      lane.waiting.push(waiter);
     });
   }
-  /** Hand the slot to the next waiter, or free it. */
-  private release(): void {
-    const next = this.waiting.shift();
-    if (next) next.grant(); else this.active -= 1;
+  /** Hand the budget's slot to its next waiter, or free it. */
+  private release(lane: AuthorityLane): void {
+    const next = lane.waiting.shift();
+    if (next) next.grant(); else lane.active -= 1;
   }
-  constructor(private readonly options: { baseUrl: string; timeoutMs: number; transactionTimeoutMs?: number },
-    private readonly fetcher: typeof fetch = (...args) => fetch(...args), private readonly inTransaction: () => boolean = inDatabaseTransaction) {}
+  constructor(private readonly options: { baseUrl: string; timeoutMs: number; transactionTimeoutMs?: number;
+    concurrency?: Partial<Record<AuthorityBudget, number>> },
+    private readonly fetcher: typeof fetch = (...args) => fetch(...args), private readonly inTransaction: () => boolean = inDatabaseTransaction) {
+    const lane = (capacity = 4): AuthorityLane => ({ capacity: Number.isSafeInteger(capacity) && capacity >= 1 && capacity <= 64 ? capacity : 4, active: 0, waiting: [] });
+    this.lanes = { readiness: lane(options.concurrency?.readiness), general: lane(options.concurrency?.general) };
+  }
 
   async resolve(context: TrainingAuthorityContext, input: Record<string, unknown>): Promise<Record<string, unknown>> {
     validContext(context);
@@ -124,8 +137,9 @@ export class TrainingAuthorityTransport {
     // and reply share one short deadline; outside a transaction each keeps the full authority timeout.
     const inTransaction = this.inTransaction();
     const deadline = Date.now() + transactionTimeoutMs;
-    await this.admit(context.signal, inTransaction ? transactionTimeoutMs : this.options.timeoutMs);
-    if (context.signal?.aborted) { this.release(); fail(503, 'Training authority request was cancelled'); }
+    const budget: AuthorityBudget = context.budget === 'readiness' ? 'readiness' : 'general', lane = this.lanes[budget];
+    await this.admit(lane, budget, context.signal, inTransaction ? transactionTimeoutMs : this.options.timeoutMs);
+    if (context.signal?.aborted) { this.release(lane); fail(503, 'Training authority request was cancelled'); }
     const controller = new AbortController();
     const abort = () => controller.abort();
     context.signal?.addEventListener('abort', abort, { once: true });
@@ -183,12 +197,12 @@ export class TrainingAuthorityTransport {
       try { await reader?.cancel(); } catch { /* Transport cleanup must not hide the original refusal. */ }
       context.signal?.removeEventListener('abort', abort);
       clearTimeout(timer);
-      this.release();
+      this.release(lane);
     }
   }
 }
 
-const transport = new TrainingAuthorityTransport(config.authority);
+const transport = new TrainingAuthorityTransport({ ...config.authority, concurrency: config.authorityBudgets });
 
 export async function observeTrainingInspection(context:TrainingAuthorityContext,nativeStudyId:number,materials:TrainingMaterialSource[]=[],expectedScopeFingerprint?:string,impacts:Array<{scope:{studyId:number;siteId?:number};source:TrainingImpactSource}>=[]){
  const started=Date.now();const data=await transport.resolve(context,{op:'inspection',action:'records:inspect',nativeStudyId,materials,impacts,...(expectedScopeFingerprint?{expectedScopeFingerprint}:{})});

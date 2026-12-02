@@ -81,6 +81,9 @@ describe('training-duty-policy/2 and training-duty-readiness/2', () => {
       'recordId', 'retainedScope', 'retainedScopeObservationHash', 'revision', 'verifiedAt', 'verifiedBy'].sort());
     expect(queries.some(sql => sql.includes('acc_training_decision_signatures'))).toBe(false);
     expect(evidenceHashHolds(reply)).toBe(true);
+    // PLAN-26 T-07: every native observation of a clinical duty check draws on the readiness budget.
+    expect(mockScope.mock.calls.length).toBeGreaterThan(0);
+    expect(mockScope.mock.calls.every(([context]) => context.budget === 'readiness' && context.actorUserId === authority.actorUserId)).toBe(true);
   });
   test('/2: a verified but unsigned completion is signature_required, its blocker names no arm, and the reply conforms', async () => {
     const reply: any = await getDutyReadiness(authority, request(2));
