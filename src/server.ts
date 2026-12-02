@@ -11,6 +11,7 @@ import {bindProgramDatabase,programPolicy} from './services/training-program';
 import {installPortableReleases} from './services/training-portable-releases';
 import {notifyProgramRenewals} from './services/training-program-renewals';
 import { pool } from './config/database';
+import { EcsInstalledTrainingImage, type InstalledImage } from './config/installed-image';
 import { errorHandler } from './middleware/errorHandler.middleware';
 import trainingRoutes from './routes/training.routes';
 import { expireOverdueRecords } from './services/training.service';
@@ -40,7 +41,7 @@ export function publicRateLimit(): number {
 }
 
 /** Build the HTTP application without starting runtime resources. */
-export function createApp(): express.Express {
+export function createApp(installedImage: InstalledImage = new EcsInstalledTrainingImage(() => process.env.ECS_CONTAINER_METADATA_URI_V4)): express.Express {
   const application = express();
   application.use(helmet());
   application.use(cors({ origin: config.cors.origin, credentials: true }));
@@ -49,9 +50,13 @@ export function createApp(): express.Express {
   application.use(rateLimit({ ...PUBLIC_RATE_LIMIT, max: publicRateLimit(), standardHeaders: true, legacyHeaders: false, skip: dutyReadiness }));
   application.use(rateLimit({ windowMs: PUBLIC_RATE_LIMIT.windowMs, max: dutyReadinessRateLimit(), standardHeaders: true, legacyHeaders: false,
     skip: req => !dutyReadiness(req) }));
-  // Liveness only; dependency and native workflow qualification is separate.
-  application.get('/health', (_req, res) => {
-    res.json({ status: 'healthy', service: 'accura-training-module', version: '1.0.0', timestamp: new Date().toISOString() });
+  // Liveness only; dependency and native workflow qualification is separate. `release.training` is the running image's
+  // immutable digest when the local ECS metadata validates; it is omitted, never guessed, anywhere else.
+  application.get('/health', async (_req, res) => {
+    const training = await installedImage.read().catch(() => undefined);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ status: 'healthy', service: 'accura-training-module', version: '1.0.0', timestamp: new Date().toISOString(),
+      ...(training && /^sha256:[0-9a-f]{64}$/.test(training) ? { release: { training } } : {}) });
   });
   application.use('/api/training', trainingRoutes);
   application.use((err: import('./middleware/errorHandler.middleware').ApiError, req: express.Request, res: express.Response, next: express.NextFunction) => {
