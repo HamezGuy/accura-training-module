@@ -22,7 +22,8 @@ COPY vendor/ ./vendor/
 RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
-COPY seed/ ./seed/
+# PLAN-26 T-16: only the reviewed catalog the compiled importer reads (npm run seed); quarantined seed content stays out.
+COPY seed/course-catalog.json ./seed/course-catalog.json
 
 EXPOSE 3002
 

@@ -10,7 +10,8 @@ import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import type {PGlite,Transaction} from '@electric-sql/pglite';
 import {AccuraAuthClient} from '@accura-trial/auth-core';
-import {camelizeRows,type TransactionClient} from '../../src/config/database';
+import {camelizeRows,transaction,type TransactionClient} from '../../src/config/database';
+import {coursesWithoutCompletion,importSeedCatalog,readSeedCatalog} from '../../src/seed/import-catalog';
 import {runMigrations} from '../../src/config/migrations';
 import {createTrainingRoutes} from '../../src/routes/training.routes';
 import {productionProgram} from '../../src/routes/training-program.routes';
@@ -283,4 +284,24 @@ test('a rights-cleared AI draft is retained once, corrected, independently revie
   if(savedCatalog===undefined)delete process.env.TRAINING_AUTHORIZED_SOURCE_CATALOG;else process.env.TRAINING_AUTHORIZED_SOURCE_CATALOG=savedCatalog;
   await unlink(catalog).catch(()=>undefined);await rmdir(dir);
  }
+});
+test('the seed catalog imports atomically and inactive, changes nothing on a rerun and reports courses without completion (T-16)',async()=>{
+ const db=new EmbeddedPostgres(),interrupted=new EmbeddedPostgres();databases.push(db,interrupted);
+ for(const engine of [db,interrupted])await mockSession.run(engine,()=>runMigrations());
+ // A published course with a catalog code is retained exactly as it is.
+ await db.query("INSERT INTO acc_training_courses(course_code,course_name,version,passing_score,required_for_roles,active) VALUES('GCP-101','Retained published course','9',90,'[]'::jsonb,true)");
+ const catalog=readSeedCatalog();expect(catalog.courses).toHaveLength(18);
+ const first=await mockSession.run(db,()=>transaction(tx=>importSeedCatalog(tx,catalog)));
+ expect(first.created).toHaveLength(17);expect(first.retained).toEqual(['GCP-101']);
+ const second=await mockSession.run(db,()=>transaction(tx=>importSeedCatalog(tx,catalog)));
+ expect(second).toEqual({catalogHash:first.catalogHash,created:[],retained:catalog.courses.map(course=>course.courseCode)});
+ const courses=(await db.query<{course_code:string;course_name:string;active:boolean}>('SELECT course_code,course_name,active FROM acc_training_courses ORDER BY course_code')).rows;
+ expect(courses).toHaveLength(18);expect(courses.filter(course=>course.active).map(course=>course.course_code)).toEqual(['GCP-101']);
+ expect(courses.find(course=>course.course_code==='GCP-101')!.course_name).toBe('Retained published course');
+ expect((await db.query('SELECT count(*)::int AS total FROM acc_training_slides UNION ALL SELECT count(*)::int FROM acc_training_questions')).rows).toEqual([{total:0},{total:0}]);
+ // The only active course has no completion mode, and the census says so.
+ expect(await mockSession.run(db,()=>transaction(tx=>coursesWithoutCompletion(tx)))).toEqual(['GCP-101']);
+ // An import interrupted before commit leaves the prior state.
+ await expect(mockSession.run(interrupted,()=>transaction(async tx=>{await importSeedCatalog(tx,catalog);throw Error('interrupted');}))).rejects.toThrow('interrupted');
+ expect((await interrupted.query('SELECT count(*)::int AS total FROM acc_training_courses')).rows).toEqual([{total:0}]);
 });
