@@ -151,6 +151,8 @@ test('two public hosts retain the same course with distinct people, scoped polic
  expect((await get(work,'/program/self',learner).expect(409)).body.code).toBe('TRAINING_PROGRAM_CHANGED');
  await expect(shopDb.transaction(tx=>bindProgramDatabase(mockClient(tx),shopPolicy))).rejects.toThrow('new version');
  expect((await shopDb.query('SELECT count(*)::int AS total FROM acc_training_record_history')).rows).toEqual([{total:2}]);
+ // L-08: a course threshold outside 1 to 100 is refused by the database on every new or changed row.
+ for(const passingScore of [0,101])await expect(shopDb.query('UPDATE acc_training_courses SET passing_score=$1 WHERE id=$2',[passingScore,quiz])).rejects.toThrow('passing_score_range');
 });
 test('new grades round half-points exactly; historical evidence retains its original evaluator',()=>{
  const make=(total:number,correct:number,passingScore:number)=>{

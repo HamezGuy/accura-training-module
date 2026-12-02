@@ -11,7 +11,7 @@ import {unreviewedRegulatedSeed} from './training-seed-review';
 import {bindingFor,bindingStatus,bindSignatureReceipt,checkSignedDecision,readSignatureReceipt,recordDecisionSubject,signatureAuditDetails,signatureBindings,signatureContext} from './training-signatures.service';
 import {recordEffortInterval} from './training-effort.service';
 import {randomUUID} from 'node:crypto';
-import {CURRENT_GRADER,assessmentContentHash,assessmentReference,assessmentRequestHash,assertStartedContent,canonicalAnswers,gradeAssessment,sealAssessment,validateSubmission,verifyAssessmentRows,verifyRecordAssessment,AssessmentHistoryRow} from './training-assessment-evidence';
+import {CURRENT_GRADER,type AssessmentSnapshot,assessmentContentHash,assessmentReference,assessmentRequestHash,assertStartedContent,canonicalAnswers,gradeAssessment,sealAssessment,validateSubmission,verifyAssessmentRows,verifyRecordAssessment,AssessmentHistoryRow} from './training-assessment-evidence';
 import {
   TrainingCourse,
   TrainingRecord,
@@ -426,7 +426,9 @@ async function submitObservedQuiz(client:TransactionClient,input:{userId:number;
   const prior=history.find(row=>row.eventKind==='quiz_attempt'&&row.requestKey===submission.requestId);
   if(prior){verifyAssessmentRows(history,record.assessmentCycleId===submission.cycleId?record:undefined);
     if(prior.requestHash!==requestHash)throw Object.assign(new Error('This request key was already used with different assessment answers'),{statusCode:409});
-    return recordedResult({...prior.assessment!.result,receipt:assessmentReference(prior.assessment!),replayed:true,evidenceStatus:'historical_assessment'},submission.cycleId);
+    // PLAN-26 L-08: a replay is checked against the threshold pinned in its own cycle's retained start, never today's course.
+    const pinned=(history.find(row=>row.eventKind==='cycle_started')?.recordSnapshot.contentSnapshot as AssessmentSnapshot|undefined)?.course.passingScore;
+    return recordedResult({...prior.assessment!.result,receipt:assessmentReference(prior.assessment!),replayed:true,evidenceStatus:'historical_assessment'},submission.cycleId,pinned);
   }
   if(!course?.active||record.status!=='in_progress'||record.assessmentCycleId!==submission.cycleId||expectedRevision!==course.contentRevision
     ||record.contentRevision!==course.contentRevision||record.courseVersion!==course.version)throw Object.assign(new Error('Start or restart the current training content before submitting this quiz'),{statusCode:409});
@@ -466,12 +468,13 @@ async function submitObservedQuiz(client:TransactionClient,input:{userId:number;
   for(const assignment of assignments){const current=await resolveObligationScope(authority,'obligations:read',userId,assignment.obligation.scope,assignment.observation);
     if(!current.eligible||!current.roles.includes(assignment.obligation.role))throw Object.assign(new Error('Learner assignment changed during assessment'),{statusCode:409});}
   await recheckMaterialUse(materialProof,authority,client,course);await finalAccess();
-  return recordedResult({...result,receipt:assessmentReference(receipt),replayed:false,evidenceStatus:'recorded_assessment'},submission.cycleId);
+  return recordedResult({...result,receipt:assessmentReference(receipt),replayed:false,evidenceStatus:'recorded_assessment'},submission.cycleId,snapshot.course.passingScore);
 }
 
-/** The attempt's result is checked against the installed contract inside its transaction, so an invalid one rolls back. */
-function recordedResult(result:RecordedTrainingQuizResult,cycleId:string):RecordedTrainingQuizResult{
-  if(!isRecordedTrainingQuizResult(result,cycleId))throw new Error('Training assessment returned an invalid result for this cycle');
+/** The attempt's result is checked against the installed contract and the threshold pinned when its cycle started
+ * (PLAN-26 L-08), inside its transaction, so a plausible score with an impossible verdict rolls back and never leaves. */
+function recordedResult(result:RecordedTrainingQuizResult,cycleId:string,passingScore:number|undefined):RecordedTrainingQuizResult{
+  if(!Number.isInteger(passingScore)||!isRecordedTrainingQuizResult(result,cycleId,passingScore))throw new Error('Training assessment returned an invalid result for this cycle and its pinned threshold');
   return result;
 }
 

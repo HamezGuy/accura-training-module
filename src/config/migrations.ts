@@ -395,6 +395,12 @@ const MIGRATIONS: string[] = [
     FOR EACH STATEMENT EXECUTE FUNCTION acc_training_immutable_history()`,
   `ALTER TABLE acc_training_inspection_captures ENABLE ALWAYS TRIGGER acc_training_inspection_captures_guard`,
   `ALTER TABLE acc_training_inspection_captures ENABLE ALWAYS TRIGGER acc_training_inspection_captures_truncate_guard`,
+  // PLAN-26 L-08: a course threshold is a whole percentage from 1 to 100, the only range the grader and the shared
+  // contract accept. NOT VALID checks every new or changed row without refusing startup over a legacy row; validate
+  // it once an inventory shows none is out of range.
+  `DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='acc_training_courses'::regclass AND conname='acc_training_courses_passing_score_range') THEN
+   ALTER TABLE acc_training_courses ADD CONSTRAINT acc_training_courses_passing_score_range CHECK (passing_score BETWEEN 1 AND 100) NOT VALID;
+   END IF; END $$`,
   ...programMigrations,
 ];
 
