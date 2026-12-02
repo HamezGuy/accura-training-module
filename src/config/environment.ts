@@ -38,6 +38,15 @@ function requireEnv(key: string): string {
   return value;
 }
 
+/** Default certificate validity when a course sets none (PLAN-26 T-14). Unset keeps 365; anything but a whole
+ * number of days from 1 to 36500 refuses startup instead of issuing certificates with NaN or partial expiry. */
+function certificateValidityDays(): number {
+  const raw = process.env['CERTIFICATE_VALIDITY_DAYS'];
+  if (raw === undefined || raw === '') return 365;
+  if (!/^[1-9]\d{0,4}$/.test(raw) || Number(raw) > 36500) throw new Error('CERTIFICATE_VALIDITY_DAYS must be a whole number of days from 1 to 36500.');
+  return Number(raw);
+}
+
 function authorityConfig(): EnvironmentConfig['authority'] {
   if(process.env.TRAINING_PROGRAM_POLICY&&JSON.parse(process.env.TRAINING_PROGRAM_POLICY).mode==='introspection')return {baseUrl:'',timeoutMs:10000};
   const value = requireEnv('ACCURA_API_URL');
@@ -77,7 +86,7 @@ export const config: EnvironmentConfig = {
     level: process.env['LOG_LEVEL'] || 'info',
   },
   training: {
-    certificateValidityDays: parseInt(process.env['CERTIFICATE_VALIDITY_DAYS'] || '365', 10),
+    certificateValidityDays: certificateValidityDays(),
     expirationCheckCron: process.env['EXPIRATION_CHECK_CRON'] || '0 2 * * *',
   },
 };
