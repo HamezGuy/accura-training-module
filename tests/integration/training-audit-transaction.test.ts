@@ -36,7 +36,8 @@ const cases = [
   { name: 'add questions', method: 'post', route: '/courses/3/questions', action: 'questions_added',
     body: { questions: [{ questionText: 'Fixture?', questionType: 'true_false', options: question.options, orderIndex: 0 }] }, responses: [rows(course), rows(course), rows(question)] },
   { name: 'start training', method: 'post', route: '/start/3', action: 'training_started',
-    body: {}, responses: [rows(course), rows(), rows(), rows(), rows(question), rows({ ...record, user_id: 1, status: 'in_progress',
+    // The first course read is the unlocked observation made before the start transaction opens (PLAN-26 T-08).
+    body: {}, responses: [rows(course), rows(course), rows(), rows(), rows(), rows(question), rows({ ...record, user_id: 1, status: 'in_progress',
       started_at:new Date('2026-01-01T00:00:00Z'), assessment_cycle_id:cycleId, assessment_receipt:null, attempts:0,
       completed_at:null, score:null, certificate_number:null, verified_by:null, verified_at:null, notes:null }),rows()] },
   { name: 'passing quiz', method: 'post', route: '/submit-quiz/3', action: 'quiz_passed',
@@ -81,9 +82,15 @@ describe('training mutation and audit share the real database transaction bounda
     stagedAudits = []; committedAudits = []; auditAttempts = 0; failAuditAt = 0; businessAttempts = 0; failBusinessAt = 0;
     failure = new Error('Injected audit storage refusal'); rollbackFailure = null;
     mockRelease.mockImplementation((destroy?: boolean) => { if (destroy) active = false; });
-    mockPoolQuery.mockImplementation(() => { throw new Error('Mutation escaped its transaction connection'); });
     mockConnect.mockResolvedValue({ query: mockClientQuery, release: mockRelease });
-    mockClientQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
+    // PLAN-26 T-08: plain reads may run on the pool before a write transaction opens (authority is observed between
+    // them); every mutation and every row lock must still use the transaction connection.
+    mockPoolQuery.mockImplementation((sql: string, params?: unknown[]) => {
+      if (!plainRead(sql)) throw new Error('Mutation escaped its transaction connection');
+      return answer(sql, params, true);
+    });
+    mockClientQuery.mockImplementation((sql: string, params?: unknown[]) => answer(sql, params, false));
+    const answer = async (sql: string, params: unknown[] | undefined, pooled: boolean) => {
       if (sql === 'BEGIN') { expect(active).toBe(false); active = true; stagedWrites = committedWrites; stagedAudits = [...committedAudits]; return rows(); }
       if (sql === 'COMMIT') { expect(active).toBe(true); committedWrites = stagedWrites; committedAudits = [...stagedAudits]; active = false; return rows(); }
       if (sql === 'ROLLBACK') {
@@ -91,7 +98,7 @@ describe('training mutation and audit share the real database transaction bounda
         if (rollbackFailure) throw rollbackFailure;
         stagedWrites = 0; stagedAudits = []; active = false; return rows();
       }
-      expect(active).toBe(true);
+      if (!pooled) expect(active).toBe(true);
       if (sql.includes('INSERT INTO acc_training_audit_log')) {
         if (++auditAttempts === failAuditAt) throw failure;
         stagedAudits.push(params!); return rows();
@@ -132,8 +139,9 @@ describe('training mutation and audit share the real database transaction bounda
       const response = responses.shift();
       if (!response) throw new Error(`Unexpected query: ${sql}`);
       return response;
-    });
+    };
   });
+  const plainRead = (sql: string) => /^\s*SELECT\b/i.test(sql) && !/\bFOR\s+(UPDATE|SHARE)\b/i.test(sql);
 
   async function send(spec: typeof cases[number], body: unknown = spec.body) {
     quizMode=spec.route==='/submit-quiz/3';
@@ -184,7 +192,7 @@ describe('training mutation and audit share the real database transaction bounda
   function assertTransaction(outcome: 'COMMIT' | 'ROLLBACK') {
     expect(mockConnect).toHaveBeenCalledTimes(1);
     expect(mockRelease).toHaveBeenCalledTimes(1);
-    expect(mockPoolQuery).not.toHaveBeenCalled();
+    expect(mockPoolQuery.mock.calls.every(([sql]) => plainRead(sql))).toBe(true);
     expect(mockClientQuery.mock.calls.filter(([sql]) => ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)).map(([sql]) => sql)).toEqual(['BEGIN', outcome]);
     expect(active).toBe(false);
   }
@@ -214,7 +222,7 @@ describe('training mutation and audit share the real database transaction bounda
   test('an incomplete start returned by storage rolls back before creating a success audit', async () => {
     const start = cases[3];
     responses = [...start.responses];
-    responses[5] = rows({ ...start.responses[5].rows[0], assessment_cycle_id: null });
+    responses[6] = rows({ ...start.responses[6].rows[0], assessment_cycle_id: null });
     const response = await send(start);
     expect(response.status).toBe(500);
     expect(committedWrites).toBe(0);

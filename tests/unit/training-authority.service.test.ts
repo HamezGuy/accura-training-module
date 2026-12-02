@@ -180,3 +180,28 @@ test('bounded admission refuses a waiting request at its deadline and cancellati
   fetcher.mockResolvedValue(success({ op: 'targets', action: 'records:read' }, { complete: true, userIds: [], decisions: [] }));
   await expect(transport.resolve(context, { op: 'targets', action: 'records:read' })).resolves.toMatchObject({ complete: true });
 });
+
+test('a call made inside a database transaction is bounded by the short in-transaction deadline and frees its slot (T-08)', async () => {
+  const fetcher = jest.fn().mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+  }));
+  let open = true;
+  const transport = new TrainingAuthorityTransport({ baseUrl: 'http://127.0.0.1:3000', timeoutMs: 30000, transactionTimeoutMs: 25 }, fetcher, () => open);
+  const started = Date.now();
+  await expect(transport.resolve(context, { op: 'targets', action: 'records:read' })).rejects.toMatchObject({ statusCode: 503 });
+  expect(Date.now() - started).toBeLessThan(5000);
+  // Outside a transaction the same slow authority keeps the full timeout: the call is still pending after the short bound.
+  open = false;
+  const outside = transport.resolve(context, { op: 'targets', action: 'records:read' }).catch(error => error);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  expect(fetcher.mock.calls.at(-1)![1].signal.aborted).toBe(false);
+  fetcher.mock.calls.at(-1)![1].signal.dispatchEvent(new Event('abort'));
+  expect((await outside).statusCode).toBe(503);
+});
+
+test('an in-transaction bound longer than the authority timeout is refused as unavailable configuration', async () => {
+  const fetcher = jest.fn();
+  const transport = new TrainingAuthorityTransport({ baseUrl: 'http://127.0.0.1:3000', timeoutMs: 100, transactionTimeoutMs: 101 }, fetcher, () => true);
+  await expect(transport.resolve(context, { op: 'targets', action: 'records:read' })).rejects.toMatchObject({ statusCode: 503 });
+  expect(fetcher).not.toHaveBeenCalled();
+});

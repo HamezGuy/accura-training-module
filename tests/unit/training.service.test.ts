@@ -195,6 +195,9 @@ describe('TrainingService', () => {
       const {history}=retainedQuiz();
       const result=await trainingService.submitQuiz(1,1,[{questionId:1,selectedOptions:[0]},{questionId:2,selectedOptions:[0]}],undefined,1,learner,submission);
       expect(result).toMatchObject({passed:true,score:100,replayed:false,receipt:{cycleId,attemptNumber:1}});
+      // PLAN-26 T-08: read access is observed before the write transaction opens, then rechecked inside it.
+      expect(mockTargets.mock.invocationCallOrder[0]).toBeLessThan(mockTransaction.mock.invocationCallOrder[0]);
+      expect(mockTargets.mock.invocationCallOrder[1]).toBeGreaterThan(mockTransaction.mock.invocationCallOrder[0]);
       expect(history[1].assessment.answers).toEqual([{questionId:1,selectedOptions:[0]},{questionId:2,selectedOptions:[0]}]);
       expect(mockQuery.mock.calls.filter(([sql])=>sql.includes('INSERT INTO acc_training_audit_log'))).toHaveLength(1);
       const again=await trainingService.submitQuiz(1,1,[{questionId:2,selectedOptions:[0]},{questionId:1,selectedOptions:[0]}],undefined,1,learner,submission);

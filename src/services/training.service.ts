@@ -1,5 +1,5 @@
 import { getRoleByName, ROLES } from '@accura-trial/auth-core';
-import type { RecordedTrainingQuizResult } from '@accura-trial/shared-types/training-assessment';
+import { isRecordedTrainingQuizResult, type RecordedTrainingQuizResult } from '@accura-trial/shared-types/training-assessment';
 import { query, queryOne, transaction, TransactionClient } from '../config/database';
 import { logger } from '../config/logger';
 import { logAudit, trainingEvidenceHash } from './audit.service';
@@ -264,8 +264,18 @@ export async function getUserRecords(userId: number, authority: TrainingAuthorit
   return records;
 }
 
-export async function startTraining(userId: number, courseId: number, client?: TransactionClient, expectedRevision?: number,authority?:TrainingAuthorityContext): Promise<TrainingRecord> {
-  if (!client) return transaction(tx => startTraining(userId, courseId, tx, expectedRevision,authority));
+/** PLAN-26 T-08: a governed course's first native material observation, made before the start transaction opens. The
+ * transaction rechecks it against the locked course (recheckMaterialUse) with the short in-transaction bound. */
+export async function observeTrainingStart(courseId: number, authority?: TrainingAuthorityContext): Promise<{ materialProof: string | undefined } | undefined> {
+  requireUserId(courseId);
+  const course = await queryOne<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id = $1 AND active = true', [courseId]);
+  if (!course?.materialScope) return undefined;
+  return { materialProof: await assertMaterialUse(authority, database, course) };
+}
+
+export async function startTraining(userId: number, courseId: number, client?: TransactionClient, expectedRevision?: number,authority?:TrainingAuthorityContext,
+  observed?: { materialProof: string | undefined }): Promise<TrainingRecord> {
+  if (!client) return transaction(tx => startTraining(userId, courseId, tx, expectedRevision,authority,observed));
   requireUserId(userId);
   requireUserId(courseId);
   await authority?.programLearner?.requireCourse(client,courseId);
@@ -280,7 +290,7 @@ export async function startTraining(userId: number, courseId: number, client?: T
   if(course.portableReleaseHash)await (authority?.portableAccess??authority?.programLearner?.requireCourse)?.(client,course.id,'quiz');
   if(course.materialScope){if(authority?.actorUserId!==userId)throw Object.assign(new Error('Start governed training only for the authenticated learner'),{statusCode:403});
     await client.query("SELECT id FROM acc_training_obligations WHERE user_id=$1 AND course_id=$2 AND status='assigned' ORDER BY id FOR SHARE",[userId,courseId]);}
-  const materialProof = await assertMaterialUse(authority,client,course);
+  const materialProof = course.materialScope && observed ? observed.materialProof : await assertMaterialUse(authority,client,course);
 
   if (!Number.isSafeInteger(course.contentRevision) || Number(course.contentRevision) < 1) {
     throw Object.assign(new Error('Training content revision is unavailable'), { statusCode: 409 });
@@ -355,18 +365,57 @@ export async function submitQuiz(
   expectedRevision?:number, authority?:TrainingAuthorityContext, submission?:TrainingQuizSubmission,
   auditContext?:{ipAddress?:string;userAgent?:string}, effort?:TrainingEffortInput
 ):Promise<RecordedTrainingQuizResult> {
-  if(!client)return transaction(tx=>submitQuiz(userId,courseId,answers,tx,expectedRevision,authority,submission,auditContext,effort));
   requireUserId(userId);requireUserId(courseId);validateSubmission(submission);
   // PostgreSQL UUID identity is case-insensitive; keep request meaning and
   // retained-key comparisons identical to its canonical representation.
   submission={recordId:submission.recordId,cycleId:submission.cycleId.toLowerCase(),requestId:submission.requestId.toLowerCase()};
   if(authority?.actorUserId!==userId)throw Object.assign(new Error('An authenticated learner must submit their own assessment'),{statusCode:403});
   if(!Number.isSafeInteger(expectedRevision)||Number(expectedRevision)<1)throw Object.assign(new Error('An exact content revision is required'),{statusCode:400});
+  const requestHash=assessmentRequestHash(userId,courseId,expectedRevision!,submission,answers);
+  // PLAN-26 T-08: every first observation of native authority is made here, before the write transaction opens, so no
+  // lock waits on it. The transaction then rechecks each one against its observation with the short in-transaction bound.
+  const observed=await observeQuizSubmission(client??database,authority,userId,courseId,submission);
+  const finalAccess=async()=>{const current=await authorizeTrainingTargets(authority,'records:read',[userId],{scopeFingerprint:observed.admission.scopeFingerprint});
+    if(!current.decisions[0]?.allowed)throw Object.assign(new Error('Training access changed during the request'),{statusCode:403});};
+  const locked=(tx:TransactionClient)=>submitObservedQuiz(tx,{userId,courseId,answers,expectedRevision:expectedRevision!,authority,submission:submission!,requestHash,auditContext,effort,observed,finalAccess});
+  const outcome=client?await locked(client):await transaction(locked);
+  // An exact replay wrote nothing, so its present read authority is rechecked after the locks are released.
+  if(outcome.replayed)await finalAccess();
+  return outcome;
+}
+
+interface QuizObservation {
+  admission:Awaited<ReturnType<typeof authorizeTrainingTargets>>;
+  course:TrainingCourse|null;
+  assignments:Array<{obligation:TrainingObligation;observation:Awaited<ReturnType<typeof resolveObligationScope>>}>;
+  materialProof:string|undefined;
+}
+/** Read access, assignment scope and material custody without locks. An exact retry of a recorded attempt needs only
+ * present read access, never today's course currency, so it observes nothing else. */
+async function observeQuizSubmission(reader:TransactionClient,authority:TrainingAuthorityContext,userId:number,courseId:number,submission:TrainingQuizSubmission):Promise<QuizObservation>{
   const admission=await authorizeTrainingTargets(authority,'records:read',[userId]);
   if(!admission.decisions[0]?.allowed)throw Object.assign(new Error('Training record is outside current access'),{statusCode:403});
-  const finalAccess=async()=>{const current=await authorizeTrainingTargets(authority,'records:read',[userId],{scopeFingerprint:admission.scopeFingerprint});
-    if(!current.decisions[0]?.allowed)throw Object.assign(new Error('Training access changed during the request'),{statusCode:403});};
-  const requestHash=assessmentRequestHash(userId,courseId,expectedRevision!,submission,answers);
+  const record=await reader.queryOne<TrainingRecord>('SELECT * FROM acc_training_records WHERE id=$1 AND user_id=$2 AND course_id=$3',[submission.recordId,userId,courseId]);
+  if(!record)throw Object.assign(new Error('Training record not found'),{statusCode:404});
+  const history=(await reader.query<AssessmentHistoryRow>(`SELECT * FROM acc_training_record_history WHERE record_id=$1 AND user_id=$2 AND assessment_cycle_id=$3 ORDER BY history_id`,[record.id,userId,submission.cycleId])).rows;
+  const course=await reader.queryOne<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id=$1',[courseId]);
+  const unobserved={admission,course,assignments:[],materialProof:undefined};
+  // A replay, or a submission the transaction will refuse as stale, needs no further remote observation.
+  if(history.some(row=>row.eventKind==='quiz_attempt'&&row.requestKey===submission.requestId)||!course?.active
+    ||record.status!=='in_progress'||record.assessmentCycleId!==submission.cycleId)return unobserved;
+  const assignments:QuizObservation['assignments']=[];
+  for(const obligation of (await reader.query<TrainingObligation>("SELECT * FROM acc_training_obligations WHERE user_id=$1 AND course_id=$2 AND status='assigned' ORDER BY id",[userId,courseId])).rows){
+    const observation=await resolveObligationScope(authority,'obligations:read',userId,obligation.scope);
+    if(!observation.eligible||!observation.roles.includes(obligation.role))throw Object.assign(new Error('Current learner assignment authority is unavailable'),{statusCode:409});
+    assignments.push({obligation,observation});
+  }
+  return {admission,course,assignments,materialProof:await assertMaterialUse(authority,reader,course)};
+}
+
+async function submitObservedQuiz(client:TransactionClient,input:{userId:number;courseId:number;answers:TrainingQuizAnswer[];expectedRevision:number;
+  authority:TrainingAuthorityContext;submission:TrainingQuizSubmission;requestHash:string;auditContext?:{ipAddress?:string;userAgent?:string};
+  effort?:TrainingEffortInput;observed:QuizObservation;finalAccess:()=>Promise<void>}):Promise<RecordedTrainingQuizResult>{
+  const {userId,courseId,answers,expectedRevision,authority,submission,requestHash,auditContext,effort,observed,finalAccess}=input;
   // Keep the existing course -> obligations -> record lock order. An exact
   // historical retry needs present read authority, not obsolete course currency.
   const course=await client.queryOne<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id=$1 FOR SHARE',[courseId]);
@@ -377,18 +426,18 @@ export async function submitQuiz(
   const prior=history.find(row=>row.eventKind==='quiz_attempt'&&row.requestKey===submission.requestId);
   if(prior){verifyAssessmentRows(history,record.assessmentCycleId===submission.cycleId?record:undefined);
     if(prior.requestHash!==requestHash)throw Object.assign(new Error('This request key was already used with different assessment answers'),{statusCode:409});
-    await finalAccess();return {...prior.assessment!.result,receipt:assessmentReference(prior.assessment!),replayed:true,evidenceStatus:'historical_assessment'};
+    return recordedResult({...prior.assessment!.result,receipt:assessmentReference(prior.assessment!),replayed:true,evidenceStatus:'historical_assessment'},submission.cycleId);
   }
   if(!course?.active||record.status!=='in_progress'||record.assessmentCycleId!==submission.cycleId||expectedRevision!==course.contentRevision
     ||record.contentRevision!==course.contentRevision||record.courseVersion!==course.version)throw Object.assign(new Error('Start or restart the current training content before submitting this quiz'),{statusCode:409});
+  // The assignments and material observed before the locks must be exactly what is now locked.
+  const pinned=(rows:TrainingObligation[])=>rows.map(row=>`${row.id}:${row.revision}`).join(',');
+  if(!observed.course||observed.course.contentRevision!==course.contentRevision||observed.course.version!==course.version||observed.course.materialPublicationId!==course.materialPublicationId
+    ||pinned(observed.assignments.map(a=>a.obligation))!==pinned(obligations))throw Object.assign(new Error('Training assignment or content changed during the request; retry'),{statusCode:409});
   await authority?.programLearner?.requireCourse(client,courseId);
   if(course.portableReleaseHash)await (authority?.portableAccess??authority?.programLearner?.requireCourse)?.(client,course.id,'quiz');
   verifyAssessmentRows(history,record);
-  const materialProof=await assertMaterialUse(authority,client,course);
-  const assignments:Array<{obligation:TrainingObligation;observation:Awaited<ReturnType<typeof resolveObligationScope>>}>=[];
-  for(const obligation of obligations){const observation=await resolveObligationScope(authority,'obligations:read',userId,obligation.scope);
-    if(!observation.eligible||!observation.roles.includes(obligation.role))throw Object.assign(new Error('Current learner assignment authority is unavailable'),{statusCode:409});
-    assignments.push({obligation,observation});}
+  const {materialProof,assignments}=observed;
   const slides=(await client.query<SlideContent>('SELECT * FROM acc_training_slides WHERE course_id=$1 ORDER BY order_index,id',[courseId])).rows;
   const questions=(await client.query<TrainingQuizQuestion>('SELECT * FROM acc_training_questions WHERE course_id=$1 AND active=true ORDER BY order_index,id',[courseId])).rows;
   const snapshot=assertStartedContent(record,{course,slides,questions});
@@ -399,7 +448,7 @@ export async function submitQuiz(
   const receipt=sealAssessment({schemaVersion:'training-assessment/1',id:randomUUID(),grader:'exact-option-set/2',actorUserId:userId,
     recordId:record.id,courseId,cycleId:submission.cycleId,attemptNumber:record.attempts+1,requestId:submission.requestId,requestHash,
     contentRevision:course.contentRevision!,courseVersion:course.version,contentHash:assessmentContentHash(snapshot),startedAt:new Date(record.startedAt!).toISOString(),assessedAt,
-    answers:canonicalAnswers(answers),grades:graded.grades,result,materialProof:materialProof??null,assignments,authorityFingerprint:admission.scopeFingerprint});
+    answers:canonicalAnswers(answers),grades:graded.grades,result,materialProof:materialProof??null,assignments,authorityFingerprint:observed.admission.scopeFingerprint});
   const updated=await client.queryOne<TrainingRecord>(`UPDATE acc_training_records SET status=$2,score=$3,attempts=attempts+1,
     completed_at=$4,certificate_number=$5,expiration_date=$6,assessment_receipt=$7::jsonb,updated_at=NOW() WHERE id=$1 RETURNING *`,
     [record.id,result.passed?'completed':'in_progress',result.score,result.passed?assessedAt:null,result.certificateNumber??null,result.expirationDate??null,JSON.stringify(assessmentReference(receipt))]);
@@ -417,7 +466,13 @@ export async function submitQuiz(
   for(const assignment of assignments){const current=await resolveObligationScope(authority,'obligations:read',userId,assignment.obligation.scope,assignment.observation);
     if(!current.eligible||!current.roles.includes(assignment.obligation.role))throw Object.assign(new Error('Learner assignment changed during assessment'),{statusCode:409});}
   await recheckMaterialUse(materialProof,authority,client,course);await finalAccess();
-  return {...result,receipt:assessmentReference(receipt),replayed:false,evidenceStatus:'recorded_assessment'};
+  return recordedResult({...result,receipt:assessmentReference(receipt),replayed:false,evidenceStatus:'recorded_assessment'},submission.cycleId);
+}
+
+/** The attempt's result is checked against the installed contract inside its transaction, so an invalid one rolls back. */
+function recordedResult(result:RecordedTrainingQuizResult,cycleId:string):RecordedTrainingQuizResult{
+  if(!isRecordedTrainingQuizResult(result,cycleId))throw new Error('Training assessment returned an invalid result for this cycle');
+  return result;
 }
 
 /** Independent verification, written with its audit row. With an EDC signature receipt the same transaction also
@@ -426,7 +481,7 @@ export async function verifyTraining(
   recordId: number,
   authority: TrainingAuthorityContext,
   notes?: string,
-  client: TransactionClient = database,
+  client?: TransactionClient,
   options: { signatureReceipt?: unknown; auditContext?: { ipAddress?: string; userAgent?: string }; effort?: TrainingEffortInput } = {}
 ): Promise<{ verified: boolean; replayed?: boolean; signature?: { signatureId: number; subjectHash: string; signedAt: string } }> {
   if (!Number.isSafeInteger(recordId) || recordId < 1) {
@@ -434,11 +489,21 @@ export async function verifyTraining(
   }
   // A malformed receipt refuses the verification; it is never dropped into an unsigned one.
   const receipt = options.signatureReceipt === undefined ? undefined : readSignatureReceipt(options.signatureReceipt);
+  // PLAN-26 T-08: the verifier's admission and the learner target are observed before the write transaction opens.
+  // Without a caller's transaction this service opens its own, short one for the locked part.
   const admission = await authorizeTrainingTargets(authority, 'records:verify', []);
-  const owner = await client.queryOne<{ userId: number; courseId: number }>('SELECT user_id,course_id FROM acc_training_records WHERE id = $1', [recordId]);
+  const owner = await (client ?? database).queryOne<{ userId: number; courseId: number }>('SELECT user_id,course_id FROM acc_training_records WHERE id = $1', [recordId]);
   if (!owner) throw Object.assign(new Error('Training record not found'), { statusCode: 404 });
   const initialTarget = await authorizeTrainingTargets(authority, 'records:verify', [owner.userId], { scopeFingerprint: admission.scopeFingerprint });
   if (!initialTarget.decisions[0].allowed) throw Object.assign(new Error('Training record not found'), { statusCode: 404 });
+  const locked = (tx: TransactionClient) => verifyObservedTraining(tx, recordId, authority, notes, options, receipt, admission, owner);
+  return client ? locked(client) : transaction(locked);
+}
+
+async function verifyObservedTraining(client: TransactionClient, recordId: number, authority: TrainingAuthorityContext, notes: string | undefined,
+  options: { auditContext?: { ipAddress?: string; userAgent?: string }; effort?: TrainingEffortInput },
+  receipt: ReturnType<typeof readSignatureReceipt> | undefined, admission: Awaited<ReturnType<typeof authorizeTrainingTargets>>,
+  owner: { userId: number; courseId: number }): Promise<{ verified: boolean; replayed?: boolean; signature?: { signatureId: number; subjectHash: string; signedAt: string } }> {
   const course = await client.queryOne<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id=$1 AND active=true FOR SHARE', [owner.courseId]);
   const record = await client.queryOne<TrainingRecord>(
     'SELECT r.* FROM acc_training_records r WHERE r.id = $1 AND r.user_id = $2 FOR UPDATE',

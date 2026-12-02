@@ -13,10 +13,15 @@ export interface EnvironmentConfig {
     password: string;
     ssl: boolean;
     url?: string;
+    /** Server-side deadlines sent with every pooled connection (PLAN-26 T-08). Startup migrations lift both locally. */
+    statementTimeoutMs: number;
+    idleInTransactionTimeoutMs: number;
   };
   authority: {
     baseUrl: string;
     timeoutMs: number;
+    /** The bound on one authority call made while a database transaction is open: queue wait and reply together. */
+    transactionTimeoutMs: number;
   };
   cors: {
     origin: string;
@@ -47,8 +52,32 @@ function certificateValidityDays(): number {
   return Number(raw);
 }
 
+/** A whole number of milliseconds within the bounds; unset or empty keeps the default, anything else refuses startup. */
+function milliseconds(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  if (!/^[1-9]\d{0,6}$/.test(raw) || Number(raw) < min || Number(raw) > max) throw new Error(`${name} must be a whole number of milliseconds from ${min} to ${max}.`);
+  return Number(raw);
+}
+
+/** PLAN-26 T-08. A statement may run 30 s and a transaction may sit idle between statements 30 s before PostgreSQL
+ * ends the session, so a hung remote call or leaked transaction cannot hold row locks or a pooled connection for
+ * longer. An authority call made inside a transaction is bounded at 5 s; the idle limit must leave room for it. */
+function databaseDeadlines(transactionTimeoutMs: number): Pick<EnvironmentConfig['database'], 'statementTimeoutMs' | 'idleInTransactionTimeoutMs'> {
+  const statementTimeoutMs = milliseconds('DATABASE_STATEMENT_TIMEOUT_MS', 30000, 1000, 600000);
+  const idleInTransactionTimeoutMs = milliseconds('DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', 30000, 1000, 600000);
+  if (idleInTransactionTimeoutMs <= transactionTimeoutMs) {
+    throw new Error('DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS must exceed ACCURA_API_TRANSACTION_TIMEOUT_MS.');
+  }
+  return { statementTimeoutMs, idleInTransactionTimeoutMs };
+}
+
+function transactionTimeout(timeoutMs: number): number {
+  return milliseconds('ACCURA_API_TRANSACTION_TIMEOUT_MS', Math.min(5000, timeoutMs), 1, timeoutMs);
+}
+
 function authorityConfig(): EnvironmentConfig['authority'] {
-  if(process.env.TRAINING_PROGRAM_POLICY&&JSON.parse(process.env.TRAINING_PROGRAM_POLICY).mode==='introspection')return {baseUrl:'',timeoutMs:10000};
+  if(process.env.TRAINING_PROGRAM_POLICY&&JSON.parse(process.env.TRAINING_PROGRAM_POLICY).mode==='introspection')return {baseUrl:'',timeoutMs:10000,transactionTimeoutMs:transactionTimeout(10000)};
   const value = requireEnv('ACCURA_API_URL');
   let url: URL;
   try { url = new URL(value); }
@@ -63,8 +92,10 @@ function authorityConfig(): EnvironmentConfig['authority'] {
   if (!/^\d+$/.test(timeout) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) {
     throw new Error('ACCURA_API_TIMEOUT_MS must be an integer from 1 to 30000 milliseconds.');
   }
-  return { baseUrl: url.origin, timeoutMs };
+  return { baseUrl: url.origin, timeoutMs, transactionTimeoutMs: transactionTimeout(timeoutMs) };
 }
+
+const authority = authorityConfig();
 
 export const config: EnvironmentConfig = {
   port: parseInt(process.env['PORT'] || '3002', 10),
@@ -77,8 +108,9 @@ export const config: EnvironmentConfig = {
     password: process.env['DATABASE_PASSWORD'] || 'postgres',
     ssl: process.env['DATABASE_SSL'] === 'true',
     url: process.env['DATABASE_URL'],
+    ...databaseDeadlines(authority.transactionTimeoutMs),
   },
-  authority: authorityConfig(),
+  authority,
   cors: {
     origin: process.env['CORS_ORIGIN'] || 'http://localhost:4200',
   },

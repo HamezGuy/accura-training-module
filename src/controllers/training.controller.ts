@@ -148,8 +148,10 @@ export async function startTraining(req: AuthRequest, res: Response): Promise<vo
   const courseId = exactPositiveId(req.params['courseId'], 'course ID')!;
 
   const revision: number | undefined = req.body?.contentRevision;
+  // A governed course's native material observation is made before the start transaction opens (PLAN-26 T-08).
+  const observed = await trainingService.observeTrainingStart(courseId, req.trainingAuthority!);
   const record = await transaction(async (client) => {
-    const started = await trainingService.startTraining(userId, courseId, client, revision, req.trainingAuthority!);
+    const started = await trainingService.startTraining(userId, courseId, client, revision, req.trainingAuthority!, observed);
     // pg returns Date instances. Validate the learner's JSON projection before
     // committing the start and its audit row.
     const dto: unknown = JSON.parse(JSON.stringify(mapRecordToDto(started)));
@@ -174,15 +176,12 @@ export async function submitQuiz(req: AuthRequest, res: Response): Promise<void>
   const courseId = exactPositiveId(req.params['courseId'], 'course ID')!;
   const body: SubmitQuizRequest = req.body;
 
-  const result = await transaction(async (client) => {
-    const submitted = await trainingService.submitQuiz(userId, courseId, body.answers, client, body.contentRevision,req.trainingAuthority!,
-      {recordId:body.recordId,cycleId:body.cycleId,requestId:body.requestId},
-      {ipAddress:req.ip,userAgent:req.headers['user-agent']},effortInput(req));
-    if (!isRecordedTrainingQuizResult(submitted, body.cycleId)) {
-      throw new Error('Training assessment returned an invalid result for this cycle');
-    }
-    return submitted;
-  });
+  // The service observes native authority first and then opens its own short write transaction (PLAN-26 T-08); it
+  // checks the result against the installed contract before that transaction commits. The HTTP boundary checks again.
+  const result = await trainingService.submitQuiz(userId, courseId, body.answers, undefined, body.contentRevision, req.trainingAuthority!,
+    { recordId: body.recordId, cycleId: body.cycleId, requestId: body.requestId },
+    { ipAddress: req.ip, userAgent: req.headers['user-agent'] }, effortInput(req));
+  if (!isRecordedTrainingQuizResult(result, body.cycleId)) throw new Error('Training assessment returned an invalid result for this cycle');
 
   res.json({ success: true, data: result });
 }
@@ -191,9 +190,10 @@ export async function verifyTraining(req: AuthRequest, res: Response): Promise<v
   const recordId = exactPositiveId(req.params['recordId'], 'training record ID')!;
   const { notes, signatureReceipt } = req.body;
 
-  // The service writes the verification audit (and a signature binding's) in this transaction.
-  const result = await transaction((client) => trainingService.verifyTraining(recordId, req.trainingAuthority!, notes, client,
-    { signatureReceipt, auditContext: { ipAddress: req.ip, userAgent: req.headers['user-agent'] }, effort: effortInput(req) }));
+  // The service observes the verifier's authority first, then writes the verification audit (and a signature
+  // binding's) in its own transaction (PLAN-26 T-08).
+  const result = await trainingService.verifyTraining(recordId, req.trainingAuthority!, notes, undefined,
+    { signatureReceipt, auditContext: { ipAddress: req.ip, userAgent: req.headers['user-agent'] }, effort: effortInput(req) });
 
   res.json({ success: true, data: result });
 }

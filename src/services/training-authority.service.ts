@@ -1,5 +1,6 @@
 import { getRoleByName, ROLES } from '@accura-trial/auth-core';
 import { config } from '../config/environment';
+import { inDatabaseTransaction } from '../config/transaction-context';
 import type { ReadableStreamDefaultReader } from 'node:stream/web';
 import type { TrainingObligationScope, TrainingImpactSource,TrainingMaterialSource,TrainingSignatureConfirmation,TrainingSignatureDecision,TrainingSignatureReceipt } from '../types/training.types';
 
@@ -105,23 +106,30 @@ export class TrainingAuthorityTransport {
     const next = this.waiting.shift();
     if (next) next.grant(); else this.active -= 1;
   }
-  constructor(private readonly options: { baseUrl: string; timeoutMs: number }, private readonly fetcher: typeof fetch = (...args) => fetch(...args)) {}
+  constructor(private readonly options: { baseUrl: string; timeoutMs: number; transactionTimeoutMs?: number },
+    private readonly fetcher: typeof fetch = (...args) => fetch(...args), private readonly inTransaction: () => boolean = inDatabaseTransaction) {}
 
   async resolve(context: TrainingAuthorityContext, input: Record<string, unknown>): Promise<Record<string, unknown>> {
     validContext(context);
     let url: URL;
     try { url = new URL(this.options.baseUrl); } catch { return fail(503, 'Training authority configuration is unavailable'); }
+    const transactionTimeoutMs = this.options.transactionTimeoutMs ?? this.options.timeoutMs;
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash
-      || !Number.isSafeInteger(this.options.timeoutMs) || this.options.timeoutMs < 1 || this.options.timeoutMs > 30000) {
+      || !Number.isSafeInteger(this.options.timeoutMs) || this.options.timeoutMs < 1 || this.options.timeoutMs > 30000
+      || !Number.isSafeInteger(transactionTimeoutMs) || transactionTimeoutMs < 1 || transactionTimeoutMs > this.options.timeoutMs) {
       fail(503, 'Training authority configuration is unavailable');
     }
     if (context.signal?.aborted) fail(503, 'Training authority request was cancelled');
-    await this.admit(context.signal, this.options.timeoutMs);
+    // PLAN-26 T-08: a call made while a database transaction is open holds its connection and locks. Its queue wait
+    // and reply share one short deadline; outside a transaction each keeps the full authority timeout.
+    const inTransaction = this.inTransaction();
+    const deadline = Date.now() + transactionTimeoutMs;
+    await this.admit(context.signal, inTransaction ? transactionTimeoutMs : this.options.timeoutMs);
     if (context.signal?.aborted) { this.release(); fail(503, 'Training authority request was cancelled'); }
     const controller = new AbortController();
     const abort = () => controller.abort();
     context.signal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(abort, this.options.timeoutMs);
+    const timer = setTimeout(abort, inTransaction ? Math.max(1, deadline - Date.now()) : this.options.timeoutMs);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const response = await this.fetcher(new URL('/api/training-authority/resolve', url.origin), {

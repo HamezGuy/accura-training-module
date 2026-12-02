@@ -1,6 +1,7 @@
 import { Pool, PoolClient, QueryResult } from 'pg';
 import { config } from './environment';
 import { logger } from './logger';
+import { runInDatabaseTransaction } from './transaction-context';
 
 function toCamelCase(str: string): string {
   return str.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
@@ -43,11 +44,17 @@ const poolConfig = config.database.url
       ssl: config.database.ssl ? { rejectUnauthorized: true } : false,
     };
 
+// PLAN-26 T-08: PostgreSQL ends a statement after statement_timeout and a session left idle inside a transaction after
+// idle_in_transaction_session_timeout, so neither a slow query nor a hung remote call can keep locks and a pooled
+// connection. runMigrations lifts both for its own startup transaction only (SET LOCAL). transaction() marks its work
+// (transaction-context) so an authority call made while it is open gets the short in-transaction bound.
 export const pool = new Pool({
   ...poolConfig,
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
+  statement_timeout: config.database.statementTimeoutMs,
+  idle_in_transaction_session_timeout: config.database.idleInTransactionTimeoutMs,
 });
 
 pool.on('error', (err) => {
@@ -101,7 +108,7 @@ export async function transaction<T>(
       },
     };
 
-    const result = await fn(txClient);
+    const result = await runInDatabaseTransaction(() => fn(txClient));
     await client.query('COMMIT');
     return result;
   } catch (error) {

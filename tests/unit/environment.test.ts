@@ -1,7 +1,8 @@
 jest.mock('dotenv', () => ({ config: jest.fn() }));
 
 describe('explicit trusted authentication authority configuration', () => {
-  const keys = ['ACCURA_API_URL', 'ACCURA_API_TIMEOUT_MS', 'JWT_SECRET', 'NODE_ENV'] as const;
+  const keys = ['ACCURA_API_URL', 'ACCURA_API_TIMEOUT_MS', 'ACCURA_API_TRANSACTION_TIMEOUT_MS', 'DATABASE_STATEMENT_TIMEOUT_MS',
+    'DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', 'JWT_SECRET', 'NODE_ENV'] as const;
   let original: Partial<Record<typeof keys[number], string>>;
   beforeEach(() => {
     original = {};
@@ -24,7 +25,7 @@ describe('explicit trusted authentication authority configuration', () => {
   test.each(['http://api:3000', 'http://localhost:3000', 'http://127.0.0.1:3000', 'http://[::1]:3000', 'https://native.example.invalid/'])('accepts an explicit root %s without a signing secret', root => {
     process.env['ACCURA_API_URL'] = root;
     const config = load();
-    expect(config.authority).toEqual({ baseUrl: new URL(root).origin, timeoutMs: 10000 });
+    expect(config.authority).toEqual({ baseUrl: new URL(root).origin, timeoutMs: 10000, transactionTimeoutMs: 5000 });
     expect(config).not.toHaveProperty('jwt');
   });
   test.each(['not-a-url', 'ftp://native.invalid', 'http://user:private-marker@native.invalid',
@@ -51,4 +52,19 @@ describe('explicit trusted authentication authority configuration', () => {
     process.env['ACCURA_API_TIMEOUT_MS'] = timeout;
     expect(load().authority.timeoutMs).toBe(Number(timeout));
   });
+  test('bounds statements, idle transactions and in-transaction authority calls by default (PLAN-26 T-08)', () => {
+    process.env['ACCURA_API_URL'] = 'http://localhost:3000';
+    const config = load();
+    expect([config.database.statementTimeoutMs, config.database.idleInTransactionTimeoutMs, config.authority.transactionTimeoutMs]).toEqual([30000, 30000, 5000]);
+    process.env['ACCURA_API_TIMEOUT_MS'] = '2000';
+    jest.resetModules();
+    expect(load().authority.transactionTimeoutMs).toBe(2000);
+  });
+  test.each([['DATABASE_STATEMENT_TIMEOUT_MS', '0'], ['DATABASE_STATEMENT_TIMEOUT_MS', '600001'], ['DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', '1.5'],
+    ['DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', '5000'], ['ACCURA_API_TRANSACTION_TIMEOUT_MS', '10001'], ['ACCURA_API_TRANSACTION_TIMEOUT_MS', 'soon']])(
+    'refuses an invalid or inconsistent deadline %s=%s', (key, value) => {
+      process.env['ACCURA_API_URL'] = 'http://localhost:3000';
+      process.env[key] = value;
+      expect(load).toThrow(/DATABASE_(STATEMENT|IDLE_IN_TRANSACTION)_TIMEOUT_MS|ACCURA_API_TRANSACTION_TIMEOUT_MS/);
+    });
 });

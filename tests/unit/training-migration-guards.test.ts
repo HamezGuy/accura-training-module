@@ -85,8 +85,10 @@ describe('training migration guards', () => {
     mockTransaction.mockImplementation(async (fn: (client: { query(sql: string): Promise<void> }) => Promise<void>) =>
       fn({ query: async (sql: string) => { executed.push(sql); } }));
     await runMigrations();
-    expect(executed[0]).toBe('SELECT pg_advisory_xact_lock(1734439534, 1)');
-    expect(executed.slice(1)).toEqual([...TRAINING_MIGRATION_STATEMENTS]);
+    // The pool deadlines (T-08) are lifted for this startup transaction only, before it waits on the startup lock.
+    expect(executed.slice(0, 3)).toEqual(['SET LOCAL statement_timeout = 0', 'SET LOCAL idle_in_transaction_session_timeout = 0',
+      'SELECT pg_advisory_xact_lock(1734439534, 1)']);
+    expect(executed.slice(3)).toEqual([...TRAINING_MIGRATION_STATEMENTS]);
     expect(Object.isFrozen(TRAINING_MIGRATION_STATEMENTS)).toBe(true);
   });
 });

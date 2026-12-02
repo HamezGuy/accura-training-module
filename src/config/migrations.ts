@@ -406,6 +406,11 @@ export async function runMigrations(bindProgram?: (client:TransactionClient)=>Pr
   // Serialize startup instances and keep trigger replacement invisible until
   // commit. A running peer can never write through a DROP/CREATE gap.
   await transaction(async client => {
+    // The pool's statement and idle-in-transaction deadlines (PLAN-26 T-08) bound request work. Waiting for a peer's
+    // startup lock, a long index build or a large reconciliation must not trip them, so this transaction alone lifts
+    // them; SET LOCAL ends with it and the connection returns to the pool with its deadlines intact.
+    await client.query('SET LOCAL statement_timeout = 0');
+    await client.query('SET LOCAL idle_in_transaction_session_timeout = 0');
     await client.query("SELECT pg_advisory_xact_lock(1734439534, 1)");
     for (const sql of MIGRATIONS) await client.query(sql);
     if(bindProgram)await bindProgram(client);

@@ -36,6 +36,10 @@ describe('verified training PostgreSQL configuration', () => {
       expect(() => load({ ...base, url: `postgresql://owned:fixture-only@native-db.invalid/owned?${parameters}` })).toThrow('DATABASE_SSL requires verified TLS');
       expect(makePool).not.toHaveBeenCalled();
     });
+  test('sends the statement and idle-in-transaction deadlines with every pooled connection (PLAN-26 T-08)', () => {
+    const options = load({ ...base, ssl: false, statementTimeoutMs: 30000, idleInTransactionTimeoutMs: 45000 });
+    expect(options).toMatchObject({ statement_timeout: 30000, idle_in_transaction_session_timeout: 45000 });
+  });
   test('preserves an explicitly local non-TLS connection', () => {
     const options = load({ ...base, ssl: false }); expect(nativeSsl(options)).toBe(false);
   });

@@ -27,6 +27,7 @@ jest.mock('../../src/services/training.service', () => ({
   getCourseById: (...args: unknown[]) => mockGetCourseById(...args),
   createCourse: (...args: unknown[]) => mockCreateCourse(...args),
   startTraining: (...args: unknown[]) => mockStartTraining(...args),
+  observeTrainingStart: async () => undefined,
   submitQuiz: (...args: unknown[]) => mockSubmitQuiz(...args),
   getMyRecords: (...args: unknown[]) => mockGetMyRecords(...args),
   getUserRecords: (...args: unknown[]) => mockGetUserRecords(...args),
@@ -512,7 +513,8 @@ describe('Training API Integration', () => {
       mockVerifyTraining.mockResolvedValue({ verified: true });
       const unsigned = await request(app).post('/api/training/verify/5').set('Authorization', bearer('monitor')).send({ notes: 'Synthetic' });
       expect(unsigned.body.data).toEqual({ verified: true });
-      expect(mockVerifyTraining).toHaveBeenLastCalledWith(5, expect.objectContaining({ actorUserId: 1 }), 'Synthetic', expect.anything(),
+      // No caller transaction: the service observes authority before opening its own (PLAN-26 T-08).
+      expect(mockVerifyTraining).toHaveBeenLastCalledWith(5, expect.objectContaining({ actorUserId: 1 }), 'Synthetic', undefined,
         { signatureReceipt: undefined, auditContext: { ipAddress: expect.any(String), userAgent: undefined }, effort: { workStartedAt: undefined, actorRole: 'monitor' } });
       await request(app).post('/api/training/verify/5').set('Authorization', bearer('monitor')).send({ notes: 'Synthetic', signatureReceipt: receipt });
       expect(mockVerifyTraining.mock.calls.at(-1)![4].signatureReceipt).toEqual(receipt);
