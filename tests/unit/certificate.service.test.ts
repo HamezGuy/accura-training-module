@@ -116,6 +116,11 @@ describe('certificate documents (PLAN-26 T-14)', () => {
     mockTargets.mockImplementation(async (_c: unknown, _a: unknown, ids: number[]) => ({ scopeFingerprint: 'scope', decisions: ids.map(userId => ({ userId, allowed: true })) }));
   });
 
+  it('names the configured program as issuer when migrations ran without the startup binding', async () => {
+    const client = { queryOne: jest.fn().mockResolvedValue(null), query: jest.fn().mockResolvedValue({ rows: [{ id: 'x' }] }) };
+    expect(await issueCertificate(client, { receipt, course, issuedAt: '2026-12-02T00:00:00.000Z' })).toBe(true);
+    expect(JSON.parse(client.query.mock.calls[0][1][6]).issuer).toEqual({ programId: 'edc', tenantId: 'edc', hostId: 'edc', issuer: 'accura-edc' });
+  });
   it('reports a held number so the issuer draws a fresh one', async () => {
     const client = { queryOne: jest.fn().mockResolvedValue({ identity }), query: jest.fn().mockResolvedValue({ rows: [] }) };
     expect(await issueCertificate(client, { receipt, course, issuedAt: '2026-12-02T00:00:00.000Z' })).toBe(false);

@@ -4,7 +4,7 @@ import { config } from '../config/environment';
 import { queryOne, type TransactionClient } from '../config/database';
 import { trainingEvidenceHash } from './audit.service';
 import { authorizeTrainingTargets, type TrainingAuthorityContext } from './training-authority.service';
-import { programScope, type ProgramScope } from './training-program';
+import { programPolicy, programScope, type ProgramScope } from './training-program';
 import type { AssessmentReceipt } from './training-assessment-evidence';
 import type { TrainingCourse, TrainingRecord } from '../types/training.types';
 
@@ -55,11 +55,13 @@ export async function issueCertificate(client: TransactionClient, input: { recei
   const { receipt, course } = input;
   const number = receipt.result.certificateNumber;
   if (!receipt.result.passed || typeof number !== 'string') throw new Error('Only a passing assessment issues a certificate');
-  // The issuer is this installation's bound program identity, written once at its first startup (bindProgramDatabase).
+  // The issuer is this installation's bound program identity (bindProgramDatabase, at every startup). A database whose
+  // migrations ran without that binding (a test or tool run) uses the configured policy: the identity startup binds,
+  // and startup refuses a configured policy that differs from a stored binding.
   const binding = await client.queryOne<{ identity: ProgramScope }>('SELECT identity FROM acc_training_program_binding WHERE singleton=true');
-  if (!binding) throw Object.assign(new Error('Training installation identity is unavailable'), { statusCode: 503 });
   const document: TrainingCertificateDocument = {
-    schemaVersion: 'training-certificate/1', certificateId: randomUUID(), certificateNumber: number, issuer: programScope(binding.identity),
+    schemaVersion: 'training-certificate/1', certificateId: randomUUID(), certificateNumber: number,
+    issuer: programScope(binding?.identity ?? programPolicy()),
     learnerId: receipt.actorUserId,
     course: { courseId: receipt.courseId, courseCode: course.courseCode, courseName: course.courseName, courseVersion: receipt.courseVersion, contentRevision: receipt.contentRevision },
     assessment: { receiptId: receipt.id, receiptHash: receipt.hash, cycleId: receipt.cycleId, attemptNumber: receipt.attemptNumber,
