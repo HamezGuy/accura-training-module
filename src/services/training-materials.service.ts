@@ -30,7 +30,10 @@ function text(v:unknown,max:number,empty=false):asserts v is string{if(typeof v!
  * authored words and units in the existing HTML learner without executable markup. */
 export const materialLessonHtml=(lesson:TrainingMaterial['lessons'][number])=>`<p>${escape(lesson.text).replace(/\r\n|\r|\n/g,'<br>')}</p>`+
  (lesson.citations.length?`<ul>${lesson.citations.map(c=>`<li>Source ${escape(c.fileId)} · ${escape(c.locator)} (author-declared locator)</li>`).join('')}</ul>`:'');
-export function validateMaterialDraft(value:unknown):asserts value is TrainingMaterialDraftRequest{
+/** Reader of training-material-draft/1, frozen as released (PLAN-26 T-10): it re-validates every retained /1 draft, so
+ * a change to it would change what old evidence means. New fields or tighter rules go in a new draft version with its
+ * own reader in MATERIAL_DRAFT_READERS; this one is never edited. */
+function validateMaterialDraftV1(value:unknown):asserts value is TrainingMaterialDraftRequest{
  exact(value,['schemaVersion','idempotencyKey','courseId','expectedContentRevision','expectedDraftId','source','reason','material','provenance']);
  if(value.schemaVersion!=='training-material-draft/1'||!uuid(value.idempotencyKey)||value.courseId!==null&&!id(value.courseId)
   ||!Number.isSafeInteger(value.expectedContentRevision)||value.expectedContentRevision<0||value.expectedDraftId!==null&&!uuid(value.expectedDraftId))fail('Exact draft identity and expected heads are required',400);
@@ -60,10 +63,27 @@ export function validateMaterialDraft(value:unknown):asserts value is TrainingMa
  }
  if(Buffer.byteLength(JSON.stringify(value),'utf8')>600000)fail('Material exceeds the supported complete draft size',413);
 }
+/** Released material-draft readers by the schemaVersion each draft was written with. */
+const MATERIAL_DRAFT_READERS:Readonly<Record<string,(value:unknown)=>void>>=Object.freeze({'training-material-draft/1':validateMaterialDraftV1});
+/** The only version a new draft may be written with. */
+export const CURRENT_MATERIAL_DRAFT='training-material-draft/1';
+/** A new or reproposed draft: exactly the current version and its rules. */
+export function validateMaterialDraft(value:unknown):asserts value is TrainingMaterialDraftRequest{
+ if(!value||typeof value!=='object'||(value as {schemaVersion?:unknown}).schemaVersion!==CURRENT_MATERIAL_DRAFT)fail('Exact draft identity and expected heads are required',400);
+ MATERIAL_DRAFT_READERS[CURRENT_MATERIAL_DRAFT]!(value);
+}
+/** A retained draft is read with the reader of the version it was written with, never today's rules. An unknown version,
+ * or a draft its own version refuses, is an explicit integrity failure. */
+function readRetainedDraft(value:unknown):asserts value is TrainingMaterialDraftRequest{
+ const version=(value as {schemaVersion?:unknown}|null)?.schemaVersion;
+ const reader=typeof version==='string'&&Object.prototype.hasOwnProperty.call(MATERIAL_DRAFT_READERS,version)?MATERIAL_DRAFT_READERS[version]:undefined;
+ if(!reader)fail('Retained material draft has an unknown or unsupported version');
+ try{reader(value);}catch{fail('Retained material draft fails the rules of its own version');}
+}
 export interface Draft {id:string;courseId:number;createdBy:number;request:TrainingMaterialDraftRequest;requestHash:string;authorAuthorityHash:string;status:string;revision:number;reviewedBy:number|null;reviewAuthorityHash:string|null;reviewReason:string|null;reviewedAt:string|null}
 interface Publication {id:string;courseId:number;draftId:string;contentRevision:number;runtimeHash:string;runtimeSnapshot:unknown;receipt:any}
 async function manager(authority:TrainingAuthorityContext,scope:{studyId:number;siteId?:number}){await inspectImpactSource(authority,scope,[]);}
-function checkDraft(row:Draft){validateMaterialDraft(row.request);if(row.requestHash!==hash(row.request))fail('Retained material draft integrity failed');return row;}
+function checkDraft(row:Draft){readRetainedDraft(row.request);if(row.requestHash!==hash(row.request))fail('Retained material draft integrity failed');return row;}
 async function draftById(client:Pick<TransactionClient,'queryOne'>,draftId:string):Promise<Draft>{if(!uuid(draftId))fail('Invalid material draft identity',400);const row=await client.queryOne<Draft>('SELECT * FROM acc_training_material_drafts WHERE id=$1',[draftId]);if(!row)fail('Material draft not found',404);return checkDraft(row);}
 async function checkPublication(client:Pick<TransactionClient,'queryOne'>,pub:Publication,live=false){const draft=await draftById(client,pub.draftId),r=pub.receipt;
  if(live)await currentRights(draft.request);

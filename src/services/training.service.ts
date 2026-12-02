@@ -11,7 +11,7 @@ import {unreviewedRegulatedSeed} from './training-seed-review';
 import {bindingFor,bindingStatus,bindSignatureReceipt,checkSignedDecision,readSignatureReceipt,recordDecisionSubject,signatureAuditDetails,signatureBindings,signatureContext} from './training-signatures.service';
 import {recordEffortInterval} from './training-effort.service';
 import {randomUUID} from 'node:crypto';
-import {assessmentContentHash,assessmentReference,assessmentRequestHash,assertStartedContent,canonicalAnswers,gradeAssessment,sealAssessment,validateSubmission,verifyAssessmentRows,verifyRecordAssessment,AssessmentHistoryRow} from './training-assessment-evidence';
+import {CURRENT_GRADER,assessmentContentHash,assessmentReference,assessmentRequestHash,assertStartedContent,canonicalAnswers,gradeAssessment,sealAssessment,validateSubmission,verifyAssessmentRows,verifyRecordAssessment,AssessmentHistoryRow} from './training-assessment-evidence';
 import {
   TrainingCourse,
   TrainingRecord,
@@ -445,7 +445,7 @@ async function submitObservedQuiz(client:TransactionClient,input:{userId:number;
   const assessedAt=new Date().toISOString();
   const result:TrainingQuizResult={...graded.result,...(graded.result.passed?{
     certificateNumber:generateCertificateNumber(course.courseCode,userId),expirationDate:calculateExpirationDate(course.validityPeriodDays).toISOString()}: {})};
-  const receipt=sealAssessment({schemaVersion:'training-assessment/1',id:randomUUID(),grader:'exact-option-set/2',actorUserId:userId,
+  const receipt=sealAssessment({schemaVersion:'training-assessment/1',id:randomUUID(),grader:CURRENT_GRADER,actorUserId:userId,
     recordId:record.id,courseId,cycleId:submission.cycleId,attemptNumber:record.attempts+1,requestId:submission.requestId,requestHash,
     contentRevision:course.contentRevision!,courseVersion:course.version,contentHash:assessmentContentHash(snapshot),startedAt:new Date(record.startedAt!).toISOString(),assessedAt,
     answers:canonicalAnswers(answers),grades:graded.grades,result,materialProof:materialProof??null,assignments,authorityFingerprint:observed.admission.scopeFingerprint});

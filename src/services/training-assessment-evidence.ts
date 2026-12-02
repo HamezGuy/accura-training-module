@@ -2,7 +2,6 @@ import type {TransactionClient} from '../config/database';
 import {trainingEvidenceHash} from './audit.service';
 import type {TrainingCourse,TrainingQuizAnswer,TrainingQuizQuestion,TrainingQuizResult,TrainingQuizSubmission,TrainingRecord} from '../types/training.types';
 
-import {trainingAssessmentScore} from '@accura-trial/shared-types/training-assessment';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const normalized=(value:unknown):any=>JSON.parse(JSON.stringify(value));
 const same=(a:unknown,b:unknown)=>trainingEvidenceHash(normalized(a))===trainingEvidenceHash(normalized(b));
@@ -33,9 +32,24 @@ export function canonicalAnswers(answers:TrainingQuizAnswer[]):TrainingQuizAnswe
 export function assessmentRequestHash(userId:number,courseId:number,contentRevision:number,submission:TrainingQuizSubmission,answers:TrainingQuizAnswer[]):string {
  return trainingEvidenceHash({schemaVersion:'training-quiz-request/1',userId,courseId,contentRevision,...submission,answers:canonicalAnswers(answers)});
 }
-/** Sole grader, reused to verify retained evidence. Missing answers remain wrong. */
-export function gradeAssessment(snapshot:AssessmentSnapshot,answers:TrainingQuizAnswer[],grader:AssessmentReceipt['grader']='exact-option-set/2') {
- if(grader!=='exact-option-set/1'&&grader!=='exact-option-set/2')refuse('Unknown retained assessment grader');
+/** Released graders by the version each receipt names (PLAN-26 T-10, L-07). A receipt is re-graded only by the grader
+ * that produced it, so retained evidence never changes meaning when a rule changes: a new rule is a new version here,
+ * never an edit of a released one. Each score is a whole percentage, compared with the attempt's pinned threshold.
+ *  - exact-option-set/1: floating division before multiplication. Replay preserves its half-point anomalies (23 of 40
+ *    scores 57).
+ *  - exact-option-set/2: exact integer half-up rounding of correct/total x 100, the shared contract's rule (23 of 40
+ *    scores 58). Decision recorded for L-07: rounding precedes the threshold, so 159 of 200 (79.5%) scores 80 and
+ *    passes an 80 threshold. Pinned here, not read from the shared package, so a package change cannot regrade
+ *    retained receipts; the producer's contract check refuses a new result the two rules disagree on. */
+const RELEASED_GRADERS:Record<AssessmentReceipt['grader'],(correct:number,total:number)=>number>=Object.freeze({
+ 'exact-option-set/1':(correct:number,total:number)=>Math.round(correct/total*100),
+ 'exact-option-set/2':(correct:number,total:number)=>Number((200n*BigInt(correct)+BigInt(total))/(2n*BigInt(total))),
+});
+/** The grader every new attempt is recorded with. */
+export const CURRENT_GRADER:AssessmentReceipt['grader']='exact-option-set/2';
+/** Grades with the named released grader and verifies retained evidence with the grader it names. Missing answers remain wrong. */
+export function gradeAssessment(snapshot:AssessmentSnapshot,answers:TrainingQuizAnswer[],grader:AssessmentReceipt['grader']=CURRENT_GRADER) {
+ if(!Object.prototype.hasOwnProperty.call(RELEASED_GRADERS,grader))refuse('Unknown retained assessment grader');
  const questions=snapshot.questions;const canonical=canonicalAnswers(answers);
  if(!Array.isArray(questions)||!questions.length||new Set(questions.map(q=>q.id)).size!==questions.length)refuse('Quiz definition is unavailable');
  for(const answer of canonical){const question=questions.find(q=>q.id===answer.questionId);
@@ -47,8 +61,7 @@ export function gradeAssessment(snapshot:AssessmentSnapshot,answers:TrainingQuiz
   return {questionId:question.id,selectedOptions,correctOptions,correct:selectedOptions.length>0&&same(selectedOptions,correctOptions)};
  });
  const correctAnswers=grades.filter(grade=>grade.correct).length;
- // Released v1 receipts used floating division before multiplication. Replay preserves even its half-point anomalies.
- const score=grader==='exact-option-set/1'?Math.round(correctAnswers/questions.length*100):trainingAssessmentScore(correctAnswers,questions.length);
+ const score=RELEASED_GRADERS[grader](correctAnswers,questions.length);
  return {grades,result:{passed:score>=snapshot.course.passingScore,score,totalQuestions:questions.length,correctAnswers}};
 }
 export function contentMeaning(snapshot:AssessmentSnapshot):unknown {

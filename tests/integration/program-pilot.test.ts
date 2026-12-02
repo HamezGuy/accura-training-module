@@ -22,6 +22,7 @@ import {sourceSha} from '../../src/services/training-source-rights';
 import {gradeAssessment,verifyAssessmentRows,sealAssessment,assessmentContentHash,assessmentReference,assessmentRequestHash,type AssessmentHistoryRow,type AssessmentSnapshot} from '../../src/services/training-assessment-evidence';
 import type {TrainingRecord} from '../../src/types/training.types';
 import {notifyProgramRenewals} from '../../src/services/training-program-renewals';
+import {trainingAssessmentScore} from '@accura-trial/shared-types/training-assessment';
 import type {ExternalCreditObservation} from '../../src/services/training-program-credits';
 
 jest.mock('../../src/config/environment',()=>({config:{nodeEnv:'test',logging:{level:'error'},database:{},training:{certificateValidityDays:365},authority:{baseUrl:'https://native.example.test',timeoutMs:1000}}}));
@@ -162,6 +163,13 @@ test('new grades round half-points exactly; historical evidence retains its orig
  const half=make(40,23,58);expect(gradeAssessment(half.snapshot,half.answers).result).toMatchObject({score:58,passed:true});
  expect(gradeAssessment(half.snapshot,half.answers,'exact-option-set/1').result).toMatchObject({score:57,passed:false});
  const boundary=make(200,159,80);expect(gradeAssessment(boundary.snapshot,boundary.answers).result).toMatchObject({score:80,passed:true});
+ // T-10: the released v2 grader is pinned in this service; today it agrees with the installed contract's rule at every
+ // count, and an unknown grader version is refused rather than regraded with today's rule.
+ for(let total=1;total<=60;total++)for(let correct=0;correct<=total;correct++){
+   const scored=make(total,correct,50);
+   if(gradeAssessment(scored.snapshot,scored.answers).result.score!==trainingAssessmentScore(correct,total))throw Error(`Pinned grader differs at ${correct}/${total}`);
+ }
+ expect(()=>gradeAssessment(half.snapshot,half.answers,'exact-option-set/3' as 'exact-option-set/2')).toThrow('Unknown retained assessment grader');
  const cycleId=randomUUID(),requestId=randomUUID(),recordId=9;
  const start:TrainingRecord={id:recordId,userId:7,courseId:1,status:'in_progress',courseVersion:'1',contentRevision:1,assessmentCycleId:cycleId,assessmentReceipt:null,
    startedAt:'2025-01-02T00:00:00Z',completedAt:null,score:null,attempts:0,certificateNumber:null,expirationDate:null,verifiedAt:null,verifiedBy:null,notes:null,contentSnapshot:half.snapshot};
@@ -241,6 +249,14 @@ test('a rights-cleared AI draft is retained once, corrected, independently revie
   expect((await content().expect(409)).body.code).toBe('TRAINING_RIGHTS_UNAVAILABLE');
   const forged={...input,idempotencyKey:randomUUID(),provenance:first.request.provenance};await send('/material-drafts/assist',7,forged).expect(400);
   expect((await db.query('SELECT count(*)::int AS total FROM acc_training_material_drafts')).rows).toEqual([{total:2}]);
+  // T-10: a retained draft is read with the reader of its own version. A /1 draft stays readable; a draft retained
+  // under a version this release does not know is an explicit integrity refusal, never re-validated by today's rules.
+  const read=(id:string)=>http.get('/api/training/material-drafts/'+id).set('Authorization','Bearer '+jwt.sign({userId:7},'synthetic'));
+  expect((await read(first.id).expect(200)).body.data.requestHash).toBe(first.requestHash);
+  const future={...first.request,schemaVersion:'training-material-draft/9',idempotencyKey:randomUUID()},futureId=randomUUID();
+  await db.query(`INSERT INTO acc_training_material_drafts(id,course_id,created_by,idempotency_key,request,request_hash,author_authority_hash,status)
+    VALUES($1,$2,7,$3,$4::jsonb,$5,$6,'draft')`,[futureId,first.courseId,future.idempotencyKey,JSON.stringify(future),hash(future),'sha256:'+'7'.repeat(64)]);
+  expect((await read(futureId).expect(409)).body.message).toContain('unknown or unsupported version');
  }finally{
   observe.mockRestore();manager.mockRestore();if(savedPolicy===undefined)delete process.env.TRAINING_PROGRAM_POLICY;else process.env.TRAINING_PROGRAM_POLICY=savedPolicy;
   if(savedCatalog===undefined)delete process.env.TRAINING_AUTHORIZED_SOURCE_CATALOG;else process.env.TRAINING_AUTHORIZED_SOURCE_CATALOG=savedCatalog;
