@@ -81,7 +81,8 @@ export async function getCourses(options?: {
   sql += ' ORDER BY course_code ASC';
 
   const { rows } = await query<TrainingCourse>(sql, params);
-  const visible:TrainingCourse[]=[];for(const course of rows)if(await materialCourseVisible(authority,course))visible.push(course);
+  // PLAN-26 T-13: one set of native observations serves every course of this list.
+  const seen=new Map<string,Promise<unknown>>(),visible:TrainingCourse[]=[];for(const course of rows)if(await materialCourseVisible(authority,course,seen))visible.push(course);
   return role === undefined ? visible : visible.filter(course => canonicalCourseRoles(course.requiredForRoles, 409).includes(role));
 }
 
@@ -242,23 +243,52 @@ export async function addQuestions(
 // Training Record Operations
 // ============================================================================
 
-export async function getMyRecords(userId: number): Promise<TrainingRecord[]> {
-  const { rows } = await query<TrainingRecord>(
-    `SELECT r.*, c.course_name, c.course_code
+/** PLAN-26 T-13: record and history reads are bounded pages in a stable order. Each answers the cursor of the next page,
+ * or null once the read is complete, so a caller can always tell a partial read from a whole one. Retained content
+ * snapshots stay in the evidence store and are never loaded for these projections. */
+export interface ReadPage { limit?: number; after?: string }
+export interface PagedRows<T> { rows: T[]; limit: number; next: string | null }
+export const READ_PAGE_LIMIT = { standard: 200, max: 500 } as const;
+const RECORD_PROJECTION = `r.id,r.user_id,r.course_id,r.status,r.started_at,r.completed_at,r.score,r.attempts,r.certificate_number,
+  r.expiration_date,r.verified_by,r.verified_at,r.notes,r.created_at,r.updated_at,r.course_version,r.content_revision,
+  r.assessment_cycle_id,r.assessment_receipt`;
+function pageSize(page: ReadPage): number {
+  const limit = page.limit ?? READ_PAGE_LIMIT.standard;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > READ_PAGE_LIMIT.max) {
+    throw Object.assign(new Error(`A page size from 1 to ${READ_PAGE_LIMIT.max} is required`), { statusCode: 400 });
+  }
+  return limit;
+}
+const invalidCursor = () => Object.assign(new Error('Invalid page cursor'), { statusCode: 400 });
+
+/** Records newest-updated first; the cursor is the last row's exact PostgreSQL update time and ID. */
+export async function getMyRecords(userId: number, page: ReadPage = {}): Promise<PagedRows<TrainingRecord>> {
+  requireUserId(userId);
+  const limit = pageSize(page);
+  let after: [string, number] | [null, null] = [null, null];
+  if (page.after !== undefined) {
+    const parts = Buffer.from(page.after, 'base64url').toString('utf8').split('|');
+    if (parts.length !== 2 || !Number.isFinite(Date.parse(parts[0]!)) || !/^[1-9]\d{0,9}$/.test(parts[1]!)) throw invalidCursor();
+    after = [parts[0]!, Number(parts[1])];
+  }
+  const { rows } = await query<TrainingRecord & { pageUpdatedAt: string }>(
+    `SELECT ${RECORD_PROJECTION}, c.course_name, c.course_code, r.updated_at::text AS page_updated_at
      FROM acc_training_records r
      JOIN acc_training_courses c ON c.id = r.course_id
-     WHERE r.user_id = $1
-     ORDER BY r.updated_at DESC`,
-    [userId]
+     WHERE r.user_id = $1 AND ($2::timestamptz IS NULL OR (r.updated_at, r.id) < ($2::timestamptz, $3::integer))
+     ORDER BY r.updated_at DESC, r.id DESC LIMIT $4`,
+    [userId, after[0], after[1], limit + 1]
   );
-  return rows;
+  const more = rows.length > limit, last = rows[limit - 1];
+  return { rows: rows.slice(0, limit).map(({ pageUpdatedAt: _cursor, ...record }) => record as TrainingRecord), limit,
+    next: more && last ? Buffer.from(`${last.pageUpdatedAt}|${last.id}`, 'utf8').toString('base64url') : null };
 }
 
-export async function getUserRecords(userId: number, authority: TrainingAuthorityContext): Promise<TrainingRecord[]> {
+export async function getUserRecords(userId: number, authority: TrainingAuthorityContext, page?: ReadPage): Promise<PagedRows<TrainingRecord>> {
   requireUserId(userId);
   const admission = await authorizeTrainingTargets(authority, 'records:read', [userId]);
   if (!admission.decisions[0].allowed) throw Object.assign(new Error('Training user is outside your organization scope'), { statusCode: 403 });
-  const records = await getMyRecords(userId);
+  const records = await getMyRecords(userId, page);
   const current = await authorizeTrainingTargets(authority, 'records:read', [userId], { scopeFingerprint: admission.scopeFingerprint });
   if (!current.decisions[0].allowed) throw Object.assign(new Error('Training user is outside your organization scope'), { statusCode: 403 });
   return records;
@@ -736,6 +766,25 @@ export async function getComplianceStatus(authority: TrainingAuthorityContext, o
   const rolesByCourse = new Map(activeCourses.map(course => [course.id, canonicalCourseRoles(course.requiredForRoles, 409)]));
   const statuses: TrainingComplianceStatus[] = [];
   const now = Date.now();
+  // PLAN-26 T-13: every learner's required records are read in one read-only snapshot on one connection, instead of a
+  // transaction per learner, and released before any native call below.
+  const required = new Map<number, number[]>();
+  for (const user of users) {
+    const role = getRoleByName(user.role);
+    if (role.id === ROLES.INVALID.id) throw Object.assign(new Error('Unknown native platform role for training compliance'), { statusCode: 409 });
+    required.set(user.userId, activeCourses.filter(course => rolesByCourse.get(course.id)!.includes(role.name)).map(course => course.id));
+  }
+  const retained = users.length ? await transaction(async client => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const byUser = new Map<number, TrainingRecord[]>();
+    for (const user of users) {
+      const {rows}=await client.query<TrainingRecord>('SELECT * FROM acc_training_records WHERE user_id = $1 AND course_id = ANY($2::integer[])',
+        [user.userId,required.get(user.userId)]);
+      for(const record of rows)await verifyRecordAssessment(client,record);
+      byUser.set(user.userId, rows);
+    }
+    return byUser;
+  }) : new Map<number, TrainingRecord[]>();
   for (const user of users) {
     // Native account/membership and primary-role resolution remain with EDC.
     const role = getRoleByName(user.role);
@@ -743,12 +792,7 @@ export async function getComplianceStatus(authority: TrainingAuthorityContext, o
       throw Object.assign(new Error('Unknown native platform role for training compliance'), { statusCode: 409 });
     }
     const requiredCourses = activeCourses.filter(course => rolesByCourse.get(course.id)!.includes(role.name));
-    const records=await transaction(async client=>{
-      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const {rows}=await client.query<TrainingRecord>('SELECT * FROM acc_training_records WHERE user_id = $1 AND course_id = ANY($2::integer[])',
-        [user.userId,requiredCourses.map(course=>course.id)]);
-      for(const record of rows)await verifyRecordAssessment(client,record);return rows;
-    });
+    const records=retained.get(user.userId)??[];
     const byCourse = new Map<number, TrainingRecord>();
     for (const record of records) {
       if (!requiredCourses.some(course => course.id === record.courseId)) continue;
@@ -776,7 +820,9 @@ export async function getComplianceStatus(authority: TrainingAuthorityContext, o
       requiredBy: course.regulatoryReference ?? 'Organization Policy',
     }));
     const totalRequired = requiredCourses.length, completed = completedIds.size, expired = expiredIds.size;
-    const obligations = (await getObligations(authority, user.userId)).filter(row => row.status === 'assigned'
+    // The directory read admitted this learner for the report and revalidateTrainingDirectory rechecks it at the end,
+    // so the obligation read does not repeat a per-learner admission and recheck (PLAN-26 T-13).
+    const obligations = (await getObligations(authority, user.userId, { admitted: true })).filter(row => row.status === 'assigned'
       && (options?.studyId === undefined || row.scope.studyId === options.studyId));
     const completedObligations = obligations.filter(row => row.readiness === 'complete').length;
     const allRequired = totalRequired + obligations.length;
@@ -956,10 +1002,17 @@ export async function getCourseContent(courseId: number, client?: TransactionCli
   return { course, slides, questions: safeQuestions };
 }
 
-/** Historical evidence is separate from the current user/course attempt. */
-export async function getMyRecordHistory(userId: number): Promise<Array<{historyId: number; archivedAt: string; eventKind:string; record: TrainingRecord}>> {
+/** Historical evidence is separate from the current user/course attempt. Append-only, so a page keyed on the history ID
+ * (newest first) is stable: rows added while paging only ever precede the first page. The retained content snapshot
+ * inside each record snapshot is not read. */
+export async function getMyRecordHistory(userId: number, page: ReadPage = {}):
+  Promise<PagedRows<{historyId: number; archivedAt: string; eventKind:string; record: TrainingRecord}>> {
   requireUserId(userId);
+  const limit = pageSize(page);
+  if (page.after !== undefined && !/^[1-9]\d{0,17}$/.test(page.after)) throw invalidCursor();
   const {rows} = await query<{historyId: number; archivedAt: string; eventKind:string; record: TrainingRecord}>(
-    'SELECT history_id, archived_at,event_kind, record_snapshot AS record FROM acc_training_record_history WHERE user_id = $1 ORDER BY archived_at DESC, history_id DESC', [userId]);
-  return rows;
+    `SELECT history_id, archived_at,event_kind, record_snapshot - 'contentSnapshot' AS record FROM acc_training_record_history
+     WHERE user_id = $1 AND ($2::bigint IS NULL OR history_id < $2::bigint) ORDER BY history_id DESC LIMIT $3`, [userId, page.after ?? null, limit + 1]);
+  const more = rows.length > limit;
+  return { rows: rows.slice(0, limit), limit, next: more ? String(rows[limit - 1]!.historyId) : null };
 }

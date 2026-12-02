@@ -163,22 +163,37 @@ async function admitRead(authority: TrainingAuthorityContext, userId: number) {
   if (!admitted.decisions[0]?.allowed) fail('The learner is outside your current scope', 403);
   return admitted;
 }
-export async function getObligations(authority: TrainingAuthorityContext, userId: number): Promise<TrainingObligationView[]> {
-  const admitted = await admitRead(authority, userId);
+/** A learner's obligations with their readiness (PLAN-26 T-13): one read of the obligations, one of their courses and
+ * one snapshot of the verified records, instead of a course read and a transaction per obligation, and one native
+ * scope observation per distinct scope. `admitted` is for a caller whose own authority read already admits this
+ * learner and rechecks it after (the compliance report's directory); every other caller is admitted and rechecked here. */
+export async function getObligations(authority: TrainingAuthorityContext, userId: number, options: { admitted?: true } = {}): Promise<TrainingObligationView[]> {
+  const admitted = options.admitted ? undefined : await admitRead(authority, userId);
+  if (!id(userId)) fail('An exact learner ID is required', 400);
   const { rows } = await query<TrainingObligation>('SELECT * FROM acc_training_obligations WHERE user_id=$1 ORDER BY id', [userId]);
+  const courses = new Map(rows.length ? (await query<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id=ANY($1::integer[])',
+    [[...new Set(rows.map(row => row.courseId))]])).rows.map(course => [course.id, course]) : []);
+  const records = rows.length ? await transaction(async client => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    return verifiedRecords(client, rows);
+  }) : new Map<string, TrainingRecord>();
+  const scopes = new Map<string, Promise<ObligationScopeObservation>>();
+  const observeScope = (scope: TrainingObligationScope) => {
+    const key = canonical(canonicalScope(scope));
+    if (!scopes.has(key)) scopes.set(key, resolveObligationScope(authority, 'obligations:read', userId, canonicalScope(scope)));
+    return scopes.get(key)!;
+  };
   const results: TrainingObligationView[] = [];
   for (const row of rows) {
-    const course = await queryOne<TrainingCourse>('SELECT * FROM acc_training_courses WHERE id=$1', [row.courseId]);
-    if (!course) fail('Training course evidence is missing');
-    const record = await transaction(async client=>{
-      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const retained=await client.queryOne<TrainingRecord>('SELECT * FROM acc_training_records WHERE user_id=$1 AND course_id=$2', [userId, row.courseId]);
-      if(retained)await verifyRecordAssessment(client,retained);return retained;
-    });
+    const retained = courses.get(row.courseId);
+    if (!retained) fail('Training course evidence is missing');
+    // Material readiness is decided per obligation scope, so each obligation reads its own copy of the course.
+    const course = { ...retained };
+    const record = records.get(`${userId}:${row.courseId}`) ?? null;
     let scope: 'current' | 'changed' | 'unavailable' = 'current';
     if (row.status !== 'withdrawn') {
       try {
-        const observed = await resolveObligationScope(authority, 'obligations:read', userId, canonicalScope(row.scope));
+        const observed = await observeScope(row.scope);
         if (!observed.eligible || !observed.roles.includes(row.role)) scope = 'changed';
         if(scope==='current')await assertMaterialUse(authority,{query,queryOne},course,{userId,scope:row.scope});
       } catch (error) {
@@ -195,8 +210,10 @@ export async function getObligations(authority: TrainingAuthorityContext, userId
       recordId: record?.id ?? null, certificateNumber: record?.certificateNumber ?? null, completedAt: record?.completedAt ?? null,
       verifiedAt: record?.verifiedAt ?? null, verifiedBy: record?.verifiedBy ?? null });
   }
-  const checked = await authorizeTrainingTargets(authority, 'records:read', [userId], {scopeFingerprint: admitted.scopeFingerprint});
-  if (!checked.decisions[0]?.allowed) fail('The learner is outside your current scope', 403);
+  if (admitted) {
+    const checked = await authorizeTrainingTargets(authority, 'records:read', [userId], {scopeFingerprint: admitted.scopeFingerprint});
+    if (!checked.decisions[0]?.allowed) fail('The learner is outside your current scope', 403);
+  }
   return results;
 }
 

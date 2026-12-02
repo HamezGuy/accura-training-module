@@ -127,20 +127,32 @@ export async function addQuestions(req: AuthRequest, res: Response): Promise<voi
 // Training Record Endpoints
 // ============================================================================
 
+/** PLAN-26 T-13: `limit` (1 to 500; the service defaults it to 200) and the opaque `after` cursor of the previous page;
+ * anything else is refused. Every paged answer carries `page.next`: null once the read is complete, otherwise the cursor. */
+function readPage(req: AuthRequest): trainingService.ReadPage {
+  const query = req.query as Record<string, unknown>;
+  if (Object.keys(query).some(key => !['limit', 'after'].includes(key))) throw Object.assign(new Error('Only limit and after page parameters are accepted'), { statusCode: 400 });
+  const limit = exactPositiveId(query['limit'], 'page size');
+  const after = query['after'];
+  if (after !== undefined && (typeof after !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(after))) throw Object.assign(new Error('Invalid page cursor'), { statusCode: 400 });
+  return { ...(limit === undefined ? {} : { limit }), ...(after === undefined ? {} : { after: after as string }) };
+}
+const pageOf = (read: { limit: number; next: string | null }) => ({ limit: read.limit, next: read.next, complete: read.next === null });
+
 export async function getMyRecords(req: AuthRequest, res: Response): Promise<void> {
   const userId = req.user!.userId;
-  const records = await trainingService.getMyRecords(userId);
+  const records = await trainingService.getMyRecords(userId, readPage(req));
 
-  const dto: TrainingRecord[] = records.map(mapRecordToDto);
-  res.json({ success: true, data: dto });
+  const dto: TrainingRecord[] = records.rows.map(mapRecordToDto);
+  res.json({ success: true, data: dto, page: pageOf(records) });
 }
 
 export async function getUserRecords(req: AuthRequest, res: Response): Promise<void> {
   const userId = exactPositiveId(req.params['userId'], 'user ID')!;
-  const records = await trainingService.getUserRecords(userId, req.trainingAuthority!);
+  const records = await trainingService.getUserRecords(userId, req.trainingAuthority!, readPage(req));
 
-  const dto: TrainingRecord[] = records.map(mapRecordToDto);
-  res.json({ success: true, data: dto });
+  const dto: TrainingRecord[] = records.rows.map(mapRecordToDto);
+  res.json({ success: true, data: dto, page: pageOf(records) });
 }
 
 export async function startTraining(req: AuthRequest, res: Response): Promise<void> {
@@ -359,8 +371,8 @@ function mapQuestionToDto(q: TrainingQuizQuestion): TrainingQuizQuestion {
 }
 
 export async function getMyRecordHistory(req: AuthRequest, res: Response): Promise<void> {
-  const history = await trainingService.getMyRecordHistory(req.user!.userId);
-  res.json({success: true, data: history.map(row => ({...row, record: mapRecordToDto(row.record)}))});
+  const history = await trainingService.getMyRecordHistory(req.user!.userId, readPage(req));
+  res.json({success: true, data: history.rows.map(row => ({...row, record: mapRecordToDto(row.record)})), page: pageOf(history)});
 }
 
 // ============================================================================

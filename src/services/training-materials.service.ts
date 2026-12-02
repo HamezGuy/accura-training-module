@@ -277,10 +277,14 @@ export async function assertMaterialUse(authority:TrainingAuthorityContext|undef
  // are available only from the separately authorized draft endpoint.
  const observed=await observeMaterialSource(authority,source);course.materialReady=true;return hash({publicationId:pub.id,observed});
 }
-export async function materialCourseVisible(authority:TrainingAuthorityContext|undefined,course:TrainingCourse){
+/** One course-list request shares `seen` across its courses (PLAN-26 T-13): the actor's assigned obligations are read
+ * once, and each distinct learner scope and manager scope is observed at the native authority once, not once per course. */
+export type VisibilityObservations=Map<string,Promise<unknown>>;
+function observeOnce<T>(seen:VisibilityObservations,key:string,read:()=>Promise<T>):Promise<T>{if(!seen.has(key))seen.set(key,read());return seen.get(key) as Promise<T>;}
+export async function materialCourseVisible(authority:TrainingAuthorityContext|undefined,course:TrainingCourse,seen:VisibilityObservations=new Map()){
  if(course.portableReleaseHash||unreviewedRegulatedSeed(course)){if(!authority)return false;try{await assertMaterialUse(authority,database,course);return true;}
   catch(e){if([403,409].includes((e as {statusCode?:number}).statusCode??0))return false;throw e;}}
  if(!course.materialScope)return true;if(!authority)return false;
- const own=(await query<TrainingObligation>('SELECT * FROM acc_training_obligations WHERE user_id=$1 AND course_id=$2 AND status=$3',[authority.actorUserId,course.id,'assigned'])).rows;
- for(const row of own){try{const scope=await resolveObligationScope(authority,'obligations:read',row.userId,row.scope);if(scope.eligible&&scope.roles.includes(row.role))return true;}catch(e){if(![403,409].includes((e as any).statusCode))throw e;}}
- try{await manager(authority,course.materialScope);return true;}catch(e){if((e as any).statusCode===403)return false;throw e;}}
+ const assigned=await observeOnce(seen,'own',async()=>(await query<TrainingObligation>('SELECT * FROM acc_training_obligations WHERE user_id=$1 AND status=$2 ORDER BY id',[authority.actorUserId,'assigned'])).rows);
+ for(const row of assigned.filter(obligation=>obligation.courseId===course.id)){try{const scope=await observeOnce(seen,'scope:'+hash({userId:row.userId,scope:row.scope}),()=>resolveObligationScope(authority,'obligations:read',row.userId,row.scope));if(scope.eligible&&scope.roles.includes(row.role))return true;}catch(e){if(![403,409].includes((e as any).statusCode))throw e;}}
+ try{await observeOnce(seen,'manager:'+hash(course.materialScope),()=>manager(authority,course.materialScope!));return true;}catch(e){if((e as any).statusCode===403)return false;throw e;}}

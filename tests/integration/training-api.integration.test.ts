@@ -96,10 +96,10 @@ describe('Training API Integration', () => {
   });
 
   test('target-record reads pass the authenticated caller separately from the requested user', async () => {
-    mockGetUserRecords.mockResolvedValue([]);
+    mockGetUserRecords.mockResolvedValue({ rows: [], limit: 200, next: null });
     const response = await request(app).get('/api/training/user/2/records').set('Authorization', `Bearer ${generateToken()}`);
     expect(response.status).toBe(200);
-    expect(mockGetUserRecords).toHaveBeenCalledWith(2, expect.objectContaining({ actorUserId: 1, accessToken: expect.any(String), signal: expect.any(AbortSignal) }));
+    expect(mockGetUserRecords).toHaveBeenCalledWith(2, expect.objectContaining({ actorUserId: 1, accessToken: expect.any(String), signal: expect.any(AbortSignal) }), {});
   });
 
   test.each(['0', '01', '1junk', '1.5', '9007199254740992'])('malformed user/record ID %s cannot reach a training service', async id => {
@@ -324,14 +324,14 @@ describe('Training API Integration', () => {
 
   describe('GET /api/training/my-records', () => {
     it('should return current user records', async () => {
-      mockGetMyRecords.mockResolvedValue([
+      mockGetMyRecords.mockResolvedValue({ next: null, limit: 200, rows: [
         {
           id: 1, userId: 1, courseId: 1, courseName: 'GCP', courseCode: 'GCP-101',
           status: 'completed', startedAt: '2026-01-01', completedAt: '2026-01-02',
           score: 90, attempts: 1, certificateNumber: 'AT-CERT-123',
           expirationDate: '2027-01-02', verifiedBy: null, verifiedAt: null, notes: null,
         },
-      ]);
+      ] });
       const token = generateToken();
 
       const res = await request(app)
@@ -341,6 +341,16 @@ describe('Training API Integration', () => {
       expect(res.status).toBe(200);
       expect(res.body.data).toHaveLength(1);
       expect(res.body.data[0].status).toBe('completed');
+      expect(res.body.page).toEqual({ limit: 200, next: null, complete: true });
+    });
+    it('pages explicitly and refuses an inexact page request (PLAN-26 T-13)', async () => {
+      mockGetMyRecords.mockResolvedValue({ next: 'cursor-2', limit: 25, rows: [] });
+      const token = generateToken();
+      const res = await request(app).get('/api/training/my-records?limit=25&after=cursor-1').set('Authorization', `Bearer ${token}`);
+      expect(res.body.page).toEqual({ limit: 25, next: 'cursor-2', complete: false });
+      expect(mockGetMyRecords).toHaveBeenLastCalledWith(1, { limit: 25, after: 'cursor-1' });
+      for (const query of ['limit=0', 'limit=2.5', 'after=a%20b', 'userId=2'])
+        expect((await request(app).get(`/api/training/my-records?${query}`).set('Authorization', `Bearer ${token}`)).status).toBe(400);
     });
   });
 
@@ -498,11 +508,11 @@ describe('Training API Integration', () => {
       expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     });
     test('preserves the existing separate self-record and oversight-record routes', async () => {
-      mockGetMyRecords.mockResolvedValue([]);
+      mockGetMyRecords.mockResolvedValue({ rows: [], limit: 200, next: null });
       const bearer = generateToken({ role: 'viewer' });
       expect((await request(app).get('/api/training/user/1/records').set('Authorization', `Bearer ${bearer}`)).status).toBe(403);
       expect((await request(app).get('/api/training/my-records').set('Authorization', `Bearer ${bearer}`)).status).toBe(200);
-      expect(mockGetMyRecords).toHaveBeenCalledWith(1);
+      expect(mockGetMyRecords).toHaveBeenCalledWith(1, {});
     });
   });
   describe('Part 11 signature routes (receipts come only from the EDC proxy)', () => {

@@ -19,9 +19,13 @@ beforeEach(() => {
 });
 test('target records preserve native actor identity and recheck after the local read', async () => {
   mockQuery.mockResolvedValue({ rows: [{ id: 20, userId: 8 }] });
-  expect(await getUserRecords(8, authority)).toEqual([{ id: 20, userId: 8 }]);
+  expect(await getUserRecords(8, authority)).toEqual({ rows: [{ id: 20, userId: 8 }], limit: 200, next: null });
+  // PLAN-26 T-13: a bounded page, newest first, without the retained content snapshot.
+  expect(mockQuery.mock.calls[0][0]).not.toContain('r.*'); expect(mockQuery.mock.calls[0][0]).toContain('LIMIT $4'); expect(mockQuery.mock.calls[0][1]).toEqual([8, null, null, 201]);
   expect(mockTargets.mock.calls).toEqual([[authority, 'records:read', [8]], [authority, 'records:read', [8], { scopeFingerprint: scope }]]);
   expect(mockQuery.mock.calls[0][0]).toContain('acc_training_records'); expect(mockQueryOne).not.toHaveBeenCalled();
+  await expect(getUserRecords(8, authority, { limit: 501 })).rejects.toMatchObject({ statusCode: 400 });
+  await expect(getUserRecords(8, authority, { after: 'not-a-cursor' })).rejects.toMatchObject({ statusCode: 400 });
 });
 test('native cross-organization refusal precedes local records', async () => {
   mockTargets.mockResolvedValue({ scopeFingerprint: scope, decisions: [{ userId: 8, allowed: false }] });

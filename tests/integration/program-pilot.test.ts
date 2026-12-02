@@ -112,6 +112,14 @@ test('two public hosts retain the same course with distinct people, scoped polic
  const answer={contentRevision:3,recordId:started.id,cycleId:started.assessmentCycleId,requestId:randomUUID(),answers:[{questionId:content.questions[0].id,selectedOptions:[0]}]};
  const graded=(await post(work,'/submit-quiz/'+quiz,learner,answer).expect(r=>{if(!r.ok)throw Error(JSON.stringify(r.body));})).body.data;expect(graded.passed).toBe(true);
  expect((await post(work,'/submit-quiz/'+quiz,learner,answer).expect(200)).body.data.replayed).toBe(true);
+ // T-13: record and history reads are bounded, stable pages on the real engine; snapshots never leave the store.
+ const firstHistory=(await get(work,'/my-record-history?limit=1',learner).expect(200)).body;
+ expect(firstHistory.data).toHaveLength(1);expect(firstHistory.page).toMatchObject({limit:1,complete:false});expect(firstHistory.data[0].record).not.toHaveProperty('contentSnapshot');
+ const restHistory=(await get(work,'/my-record-history?limit=500&after='+firstHistory.page.next,learner).expect(200)).body;
+ expect(restHistory.page).toEqual({limit:500,next:null,complete:true});
+ expect([...firstHistory.data,...restHistory.data].map((row:{historyId:string})=>Number(row.historyId))).toEqual([2,1]);
+ const records=(await get(work,'/my-records',learner).expect(200)).body;
+ expect(records.page).toEqual({limit:200,next:null,complete:true});expect(records.data[0]).toMatchObject({courseId:quiz,status:'completed'});
  expect((await items(work,learner))[0].credit).toBe('recorded');expect((await items(native,edc))[0].credit).toBe('unconfirmed');
  const ackPath='/program/courses/'+ack, taskPath='/program/courses/'+obs;
  const ackBody={contentRevision:2,idempotencyKey:randomUUID(),reason:'Read synthetic procedure'};
