@@ -120,6 +120,8 @@ Three seed answers that taught 21 CFR Part 11 wrongly (PLAN-26 T-17) were correc
 
 `LOGIN-NAV` and `E-SIGN` stay refused in production until reviewed (`src/services/training-seed-review.ts`).
 
+A Claude pre-screen of the whole bank on the same day found 21 more items. The clear ones were corrected: Part 11 cited as the source of product signature rules (FORM-CREATE 12, VAL-RULES 5, QUERY-MGMT 2), the signature components (DATA-ENTRY 13), lock reversal (DATA-LOCKS 1 and 3), the FDA submission format (DATA-EXPORT 1, now SDTM/ADaM as SAS XPORT with Define-XML), and the Part 11 audit-trail and session-timeout explanations (CFR11-101 4 and 10). The remaining low-severity items (ICH attribution of retention rules, SAE reporting wording, IRB waiver of consent documentation, remote SDV, HIPAA Safe Harbor and secured PHI) are a worklist for the qualified reviewer, not corrections. An AI screen is not that review.
+
 Seeds are authoring inputs for a new database. `npm run seed` loads only `seed/default-courses.sql`, and the slide and quiz files load only when an operator runs them. This change edits no course in any existing database: a course edit bumps its content revision and requires retraining (see "Revision-bound learner workflow").
 
 ## License
