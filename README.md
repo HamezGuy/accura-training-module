@@ -110,6 +110,16 @@ Every statement keeps its earlier meaning, which follows the E6(R2) wording. A q
 | `seed/content/slides-part3.ts:25`; `seed/default-courses.sql:23` | Monitors verify that CRF data are consistent with the source documents (the SDV course previously cited E6(R2) 6.4.9) | E6(R3) monitoring wording may differ, for example a risk-proportionate approach to source data verification |
 | `seed/default-courses.sql:28`; `seed/content-gcp.sql:3`, `:6`, `:18`; `seed/content/rave-courses.ts:184`, `:185` | The terms "essential documents" and "trial subjects" | E6(R3) may use other terms, for example essential records and trial participants |
 
+Three seed answers that taught 21 CFR Part 11 wrongly (PLAN-26 T-17) were corrected on 2026-12-01 in `seed/content/all-quizzes.ts`, and still need the same qualified review:
+
+| Course and question | Was | Now |
+|---|---|---|
+| LOGIN-NAV 1 | "Five failed attempts triggers a 15-minute lockout per 21 CFR Part 11" | The shipped default (`MAX_LOGIN_ATTEMPTS` 5, `ACCOUNT_LOCKOUT_DURATION_MINUTES` 30 in the native API) locks for 30 minutes; Part 11 sets no number (§11.300(d)) |
+| E-SIGN 1 | A biometric scan marked as not a basis for a signature | AccuraTrial's non-biometric signature (two components, §11.200(a)) with the signing meaning (§11.50); §11.200(b) permits biometrics |
+| E-SIGN 5 | "E-signatures in AccuraTrial are legally equivalent to handwritten signatures" (true, unconditionally) | Equivalent only when Part 11 is met, including the organization's certification to FDA (§11.1(a), §11.100(c)) |
+
+`LOGIN-NAV` and `E-SIGN` stay refused in production until reviewed (`src/services/training-seed-review.ts`).
+
 Seeds are authoring inputs for a new database. `npm run seed` loads only `seed/default-courses.sql`, and the slide and quiz files load only when an operator runs them. This change edits no course in any existing database: a course edit bumps its content revision and requires retraining (see "Revision-bound learner workflow").
 
 ## License
