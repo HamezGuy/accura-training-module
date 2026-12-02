@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import Joi from 'joi';
 import { isStartTrainingRequest, isSubmitQuizRequest } from '@accura-trial/shared-types/training-assessment';
 import { AuthRequest } from '../middleware/auth.middleware';
@@ -72,17 +72,17 @@ const addQuestionsSchema = Joi.object({
     .required(),
 });
 
-// Preserve the HTTP adapter's field projection and legacy numeric start revision
-// conversion. The installed contract validates the resulting canonical bodies.
-const startTrainingSchema = Joi.object({ contentRevision: Joi.number() })
-  .custom((value, helpers) => isStartTrainingRequest(value) ? value : helpers.error('any.invalid'))
-  .messages({ 'any.invalid': 'A positive integer content revision is required when supplied' });
-const submitQuizSchema = Joi.object({
-  recordId: Joi.any(), cycleId: Joi.any(), requestId: Joi.any(), contentRevision: Joi.any(),
-  answers: Joi.array().items(Joi.object({ questionId: Joi.any(), selectedOptions: Joi.any() })),
-}).required()
-  .custom((value, helpers) => isSubmitQuizRequest(value) ? value : helpers.error('any.invalid'))
-  .messages({ 'any.invalid': 'An exact record, assessment cycle, request ID, content revision and valid quiz answers are required' });
+/** PLAN-26 L-04: the learner start and submit bodies are checked raw against the installed strict contract, before
+ * anything normalizes them. A wrong scalar type (a revision sent as "8") or an unknown field is refused; nothing is
+ * coerced or stripped into an accepted request. No legacy coercion adapter is offered: every known host sends the
+ * contract's own types. */
+const strictContract = (accepts: (value: unknown) => boolean, message: string): RequestHandler => (req, res, next) => {
+  if (!accepts(req.body)) { res.status(400).json({ success: false, message: 'Validation failed', errors: [message] }); return; }
+  next();
+};
+const startTrainingContract = strictContract(isStartTrainingRequest, 'A positive integer content revision is required when supplied, and no other field');
+const submitQuizContract = strictContract(isSubmitQuizRequest,
+  'An exact record, assessment cycle, request ID, content revision and valid quiz answers are required, and no other field');
 
 // signatureReceipt is training-signature-receipt/1, added only by the EDC proxy; the service checks its exact keys.
 const verifyTrainingSchema = Joi.object({
@@ -229,11 +229,11 @@ router.get(
   asyncHandler<AuthRequest>(controller.getUserRecords)
 );
 
-router.post('/start/:courseId', validate(startTrainingSchema), asyncHandler<AuthRequest>(controller.startTraining));
+router.post('/start/:courseId', startTrainingContract, asyncHandler<AuthRequest>(controller.startTraining));
 
 router.post(
   '/submit-quiz/:courseId',
-  validate(submitQuizSchema),
+  submitQuizContract,
   asyncHandler<AuthRequest>(controller.submitQuiz)
 );
 

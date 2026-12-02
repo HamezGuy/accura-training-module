@@ -158,8 +158,10 @@ describe('training mutation and audit share the real database transaction bounda
     quizMode = true;
     quizCourse = { ...course, content_revision: 8 };
     const post = (path: string, body: object) => request(app).post(`/api/training/${path}`).set('Authorization', `Bearer ${token}`).send(body);
-    // The legacy HTTP start adapter accepted numeric revision strings.
-    const start = await post('start/3', { contentRevision: '8' });
+    // PLAN-26 L-04: the raw body meets the strict contract; a revision string or an unknown field is refused, not coerced.
+    expect((await post('start/3', { contentRevision: '8' })).status).toBe(400);
+    expect((await post('start/3', { contentRevision: 8, reason: 'host hint' })).status).toBe(400);
+    const start = await post('start/3', { contentRevision: 8 });
     expect(start.status).toBe(200);
     const started: unknown = start.body.data;
     if (!isStartedTrainingRecord(started)) throw new Error('Start response differs from the installed contract');
@@ -172,8 +174,11 @@ describe('training mutation and audit share the real database transaction bounda
     expect(isTrainingAssessmentFailure(stale.body)).toBe(true);
     expect(attempts()).toHaveLength(0);
     expect(committedAudits.map(entry => entry[1])).toEqual(['training_started']);
-    // Unknown hints supplied by a host are stripped before grading.
-    const scored = await post('submit-quiz/3', {...body, score: 0, answers: [{...body.answers[0], isCorrect: false}]});
+    // Unknown hints supplied by a host are refused, never stripped into an accepted submission.
+    expect((await post('submit-quiz/3', {...body, score: 0})).status).toBe(400);
+    expect((await post('submit-quiz/3', {...body, answers: [{...body.answers[0], isCorrect: false}]})).status).toBe(400);
+    expect(attempts()).toHaveLength(0);
+    const scored = await post('submit-quiz/3', body);
     expect(scored.status).toBe(200);
     const result: unknown = scored.body.data;
     if (!isRecordedTrainingQuizResult(result)) throw new Error('Scored response differs from the installed contract');

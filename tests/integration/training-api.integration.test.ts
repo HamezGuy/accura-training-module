@@ -274,7 +274,8 @@ describe('Training API Integration', () => {
       expect(response.status).toBe(500);
       expect(response.body).toEqual({success:false, message:'Internal server error'});
     });
-    it.each(assessmentVectors.submitRequest.invalid.filter(vector => vector.name !== 'unknown wire field'))(
+    // PLAN-26 L-04: every published invalid vector, the unknown wire field included, is refused before grading.
+    it.each(assessmentVectors.submitRequest.invalid)(
       'rejects the invalid canonical submission "$name" before grading', async ({value}) => {
         const res = await request(app).post('/api/training/submit-quiz/1')
           .set('Authorization', `Bearer ${generateToken()}`).send(value as object);
@@ -588,8 +589,12 @@ describe('Training API Integration', () => {
       mockSubmitQuiz.mockResolvedValue(passingResult);
       const quiz = { recordId: 1, cycleId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222', contentRevision: 1,
         answers: [{ questionId: 1, selectedOptions: [0] }] };
+      // The body field is an unknown wire field of the strict submission (PLAN-26 L-04): refused, never forwarded.
       expect((await request(app).post('/api/training/submit-quiz/1').set('Authorization', bearer('coordinator')).set('X-Work-Started-At', stated)
-        .send({ ...quiz, workStartedAt: '2026-10-24T01:00:00.000Z' })).status).toBe(200);
+        .send({ ...quiz, workStartedAt: '2026-10-24T01:00:00.000Z' })).status).toBe(400);
+      expect(mockSubmitQuiz).not.toHaveBeenCalled();
+      expect((await request(app).post('/api/training/submit-quiz/1').set('Authorization', bearer('coordinator')).set('X-Work-Started-At', stated)
+        .send(quiz)).status).toBe(200);
       expect(mockSubmitQuiz.mock.calls.at(-1)![8]).toEqual({ workStartedAt: stated, actorRole: 'coordinator' });
       mockVerifyTraining.mockResolvedValue({ verified: true });
       await request(app).post('/api/training/verify/5').set('Authorization', bearer('investigator')).set('X-Work-Started-At', stated).send({ notes: 'Synthetic' });
