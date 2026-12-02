@@ -1,7 +1,6 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
 import cron, { ScheduledTask } from 'node-cron';
 import { createServer, Server } from 'node:http';
 import { config } from './config/environment';
@@ -13,43 +12,23 @@ import {notifyProgramRenewals} from './services/training-program-renewals';
 import { pool } from './config/database';
 import { EcsInstalledTrainingImage, type InstalledImage } from './config/installed-image';
 import { errorHandler } from './middleware/errorHandler.middleware';
+import { dutyReadinessRateLimit, publicRateLimit, trustedProxyHops, unauthenticatedLimiter } from './middleware/rate-limit.middleware';
 import trainingRoutes from './routes/training.routes';
 import { expireOverdueRecords } from './services/training.service';
 import { reportError, startErrorReporter, stopErrorReporter } from './services/error-reporter.service';
 
-/** The public limit, per client address: browsers and every other caller. */
-export const PUBLIC_RATE_LIMIT = { windowMs: 15 * 60 * 1000, max: 200 } as const;
-/** The EDC asks for duty readiness on every clinical action of every one of its users, all from the EDC's own
- * address and each authenticated by the acting user's bearer. Under the public limit those observations shared one
- * 200-request budget and refused clinical saves after about 100 (EDC defect D-EDC-7), so they have their own,
- * higher per-address bucket: TRAINING_DUTY_READINESS_RATE_LIMIT requests per 15 minutes (default 6000). */
-export const DUTY_READINESS_PATH = '/api/training/duty-readiness';
-/** Requests per 15 minutes from the named setting; unset or empty keeps the default. Invalid refuses startup. */
-function rateLimitSetting(name: string, fallback: number): number {
-  const raw = process.env[name];
-  const value = raw === undefined || raw === '' ? fallback : Number(raw);
-  if (!Number.isSafeInteger(value) || value < 1 || value > 1000000) throw new Error(`${name} must be an integer from 1 to 1000000.`);
-  return value;
-}
-export function dutyReadinessRateLimit(): number {
-  return rateLimitSetting('TRAINING_DUTY_READINESS_RATE_LIMIT', 6000);
-}
-/** Test stacks only: a synthetic run that drives many learners through the EDC proxy (one client address) may raise
- * the public bucket with TRAINING_PUBLIC_RATE_LIMIT. Unset, it stays PUBLIC_RATE_LIMIT.max (200). */
-export function publicRateLimit(): number {
-  return rateLimitSetting('TRAINING_PUBLIC_RATE_LIMIT', PUBLIC_RATE_LIMIT.max);
-}
-
 /** Build the HTTP application without starting runtime resources. */
 export function createApp(installedImage: InstalledImage = new EcsInstalledTrainingImage(() => process.env.ECS_CONTAINER_METADATA_URI_V4)): express.Express {
   const application = express();
+  // PLAN-26 T-06: req.ip is the client address the load balancer appended, never a value the client supplied.
+  application.set('trust proxy', trustedProxyHops());
   application.use(helmet());
   application.use(cors({ origin: config.cors.origin, credentials: true }));
   application.use(express.json({ limit: '1mb' }));
-  const dutyReadiness = (req: express.Request) => req.method === 'POST' && req.path === DUTY_READINESS_PATH;
-  application.use(rateLimit({ ...PUBLIC_RATE_LIMIT, max: publicRateLimit(), standardHeaders: true, legacyHeaders: false, skip: dutyReadiness }));
-  application.use(rateLimit({ windowMs: PUBLIC_RATE_LIMIT.windowMs, max: dutyReadinessRateLimit(), standardHeaders: true, legacyHeaders: false,
-    skip: req => !dutyReadiness(req) }));
+  // Refused authentications are limited per address here. Authenticated requests are limited per verified actor
+  // after authentication (training.routes); both settings are validated now so a bad value refuses startup.
+  publicRateLimit(); dutyReadinessRateLimit();
+  application.use(unauthenticatedLimiter());
   // Liveness only; dependency and native workflow qualification is separate. `release.training` is the running image's
   // immutable digest when the local ECS metadata validates; it is omitted, never guessed, anywhere else.
   application.get('/health', async (_req, res) => {

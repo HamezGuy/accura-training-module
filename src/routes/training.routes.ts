@@ -4,6 +4,7 @@ import { isStartTrainingRequest, isSubmitQuizRequest } from '@accura-trial/share
 import { AuthRequest } from '../middleware/auth.middleware';
 import {productionProgram,programAuthentication,programRoutes} from './training-program.routes';
 import { authorize } from '../middleware/authorization.middleware';
+import { actorLimiters } from '../middleware/rate-limit.middleware';
 import { validate } from '../middleware/validation.middleware';
 import { asyncHandler } from '../middleware/errorHandler.middleware';
 import * as controller from '../controllers/training.controller';
@@ -309,6 +310,8 @@ export function createTrainingRoutes(runtime=productionProgram(),authoring=produ
     entry.post('/effort-source/observe',asyncHandler(observeServiceEffort));
   }
   entry.use(programAuthentication(runtime));
+  // PLAN-26 T-06: every authenticated request counts against its verified actor's own bucket.
+  entry.use(...actorLimiters());
   entry.use('/program',programRoutes(runtime));
   if(runtime.policy.mode==='edc')entry.post('/material-drafts/assist',asyncHandler<AuthRequest>(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
