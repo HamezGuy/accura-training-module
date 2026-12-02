@@ -2,7 +2,10 @@ import {
   generateCertificateNumber,
   calculateExpirationDate,
   isCertificateExpired,
+  issueCertificate,
+  readCertificate,
 } from '../../src/services/certificate.service';
+import { trainingEvidenceHash } from '../../src/services/audit.service';
 
 // Mock environment config
 jest.mock('../../src/config/environment', () => ({
@@ -10,6 +13,9 @@ jest.mock('../../src/config/environment', () => ({
     training: { certificateValidityDays: 365 },
   },
 }));
+const mockQueryOne = jest.fn(), mockTargets = jest.fn();
+jest.mock('../../src/config/database', () => ({ queryOne: (...args: unknown[]) => mockQueryOne(...args) }));
+jest.mock('../../src/services/training-authority.service', () => ({ authorizeTrainingTargets: (...args: unknown[]) => mockTargets(...args) }));
 
 describe('CertificateService', () => {
   describe('generateCertificateNumber', () => {
@@ -79,5 +85,61 @@ describe('CertificateService', () => {
       pastDate.setDate(pastDate.getDate() - 1);
       expect(isCertificateExpired(pastDate)).toBe(true);
     });
+  });
+});
+
+describe('certificate documents (PLAN-26 T-14)', () => {
+  const number = 'AT-CERT-GCP-101-8-TEST-ABC123', receiptId = '11111111-1111-4111-8111-111111111111';
+  const receipt: any = { id: receiptId, hash: 'a'.repeat(64), actorUserId: 8, recordId: 20, courseId: 3, cycleId: '22222222-2222-4222-8222-222222222222',
+    attemptNumber: 1, courseVersion: '1', contentRevision: 4, result: { passed: true, score: 100, totalQuestions: 1, correctAnswers: 1, certificateNumber: number, expirationDate: '2099-01-01T00:00:00.000Z' } };
+  const identity = { programId: 'edc', tenantId: 'edc', hostId: 'edc', issuer: 'accura-edc', mode: 'edc' };
+  const course: any = { courseCode: 'GCP-101', courseName: 'GCP', passingScore: 80 };
+  async function issued() {
+    const client = { queryOne: jest.fn().mockResolvedValue({ identity }), query: jest.fn().mockResolvedValue({ rows: [{ id: 'x' }] }) };
+    expect(await issueCertificate(client, { receipt, course, issuedAt: '2026-12-02T00:00:00.000Z' })).toBe(true);
+    const [sql, values] = client.query.mock.calls[0];
+    expect(sql).toContain('ON CONFLICT (certificate_number) DO NOTHING');
+    expect(sql).toContain('NOT EXISTS(SELECT 1 FROM acc_training_records WHERE certificate_number');
+    const document = JSON.parse(values[6]);
+    expect(document).toMatchObject({ schemaVersion: 'training-certificate/1', certificateNumber: number, learnerId: 8, issuer: { programId: 'edc', issuer: 'accura-edc' },
+      course: { courseId: 3, courseVersion: '1', contentRevision: 4 }, assessment: { receiptId, receiptHash: receipt.hash, passingScore: 80 } });
+    expect(document.issuer).not.toHaveProperty('mode');
+    expect(values[7]).toBe(trainingEvidenceHash(document));
+    return { id: document.certificateId, certificateNumber: number, recordId: 20, userId: 8, courseId: 3, assessmentReceiptId: receiptId, document, documentHash: values[7] };
+  }
+  function retained(certificate: any, record: any = { status: 'completed', certificateNumber: number, expirationDate: '2099-01-01' }) {
+    mockQueryOne.mockReset();
+    mockQueryOne.mockResolvedValueOnce(certificate).mockResolvedValueOnce({ assessment: receipt }).mockResolvedValueOnce(record);
+  }
+  beforeEach(() => {
+    mockTargets.mockReset();
+    mockTargets.mockImplementation(async (_c: unknown, _a: unknown, ids: number[]) => ({ scopeFingerprint: 'scope', decisions: ids.map(userId => ({ userId, allowed: true })) }));
+  });
+
+  it('reports a held number so the issuer draws a fresh one', async () => {
+    const client = { queryOne: jest.fn().mockResolvedValue({ identity }), query: jest.fn().mockResolvedValue({ rows: [] }) };
+    expect(await issueCertificate(client, { receipt, course, issuedAt: '2026-12-02T00:00:00.000Z' })).toBe(false);
+  });
+  it('verifies its own retained document and reports present status from the live record', async () => {
+    const certificate = await issued();
+    retained(certificate);
+    expect(await readCertificate({ actorUserId: 8, accessToken: 't' }, number)).toMatchObject({ status: 'valid', documentHash: certificate.documentHash });
+    expect(mockTargets).not.toHaveBeenCalled();
+    retained(certificate, { status: 'in_progress', certificateNumber: null, expirationDate: null });
+    expect((await readCertificate({ actorUserId: 8, accessToken: 't' }, number)).status).toBe('superseded');
+    retained(certificate, { status: 'expired', certificateNumber: number, expirationDate: '2020-01-01' });
+    expect((await readCertificate({ actorUserId: 8, accessToken: 't' }, number)).status).toBe('expired');
+  });
+  it('refuses a tampered document and needs current read authority for another reader', async () => {
+    const certificate = await issued();
+    retained({ ...certificate, document: { ...certificate.document, learnerId: 9 } });
+    await expect(readCertificate({ actorUserId: 8, accessToken: 't' }, number)).rejects.toMatchObject({ statusCode: 409 });
+    retained(certificate);
+    expect((await readCertificate({ actorUserId: 2, accessToken: 't' }, number)).status).toBe('valid');
+    expect(mockTargets.mock.calls.map(call => call[2])).toEqual([[8], [8]]);
+    retained(certificate);
+    mockTargets.mockResolvedValueOnce({ scopeFingerprint: 'scope', decisions: [{ userId: 8, allowed: false }] });
+    await expect(readCertificate({ actorUserId: 2, accessToken: 't' }, number)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(readCertificate({ actorUserId: 2, accessToken: 't' }, 'AT CERT')).rejects.toMatchObject({ statusCode: 400 });
   });
 });

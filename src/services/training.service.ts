@@ -3,7 +3,7 @@ import { isRecordedTrainingQuizResult, type RecordedTrainingQuizResult } from '@
 import { query, queryOne, transaction, TransactionClient } from '../config/database';
 import { logger } from '../config/logger';
 import { logAudit, trainingEvidenceHash } from './audit.service';
-import { generateCertificateNumber, calculateExpirationDate } from './certificate.service';
+import { generateCertificateNumber, calculateExpirationDate, issueCertificate, CERTIFICATE_ISSUE_ATTEMPTS } from './certificate.service';
 import { getObligations } from './training-obligations.service';
 import { authorizeTrainingTargets, readTrainingDirectory, revalidateTrainingDirectory, resolveObligationScope, resolveSignature, TrainingAuthorityContext } from './training-authority.service';
 import {assertMaterialUse,materialCourseVisible} from './training-materials.service';
@@ -474,13 +474,21 @@ async function submitObservedQuiz(client:TransactionClient,input:{userId:number;
   const questions=(await client.query<TrainingQuizQuestion>('SELECT * FROM acc_training_questions WHERE course_id=$1 AND active=true ORDER BY order_index,id',[courseId])).rows;
   const snapshot=assertStartedContent(record,{course,slides,questions});
   const graded=gradeAssessment(snapshot,answers);
-  const assessedAt=new Date().toISOString();
-  const result:TrainingQuizResult={...graded.result,...(graded.result.passed?{
-    certificateNumber:generateCertificateNumber(course.courseCode,userId),expirationDate:calculateExpirationDate(course.validityPeriodDays).toISOString()}: {})};
-  const receipt=sealAssessment({schemaVersion:'training-assessment/1',id:randomUUID(),grader:CURRENT_GRADER,actorUserId:userId,
-    recordId:record.id,courseId,cycleId:submission.cycleId,attemptNumber:record.attempts+1,requestId:submission.requestId,requestHash,
-    contentRevision:course.contentRevision!,courseVersion:course.version,contentHash:assessmentContentHash(snapshot),startedAt:new Date(record.startedAt!).toISOString(),assessedAt,
-    answers:canonicalAnswers(answers),grades:graded.grades,result,materialProof:materialProof??null,assignments,authorityFingerprint:observed.admission.scopeFingerprint});
+  const assessedAt=new Date().toISOString(),receiptId=randomUUID();
+  const seal=(certificateNumber?:string)=>{
+    const result:TrainingQuizResult={...graded.result,...(certificateNumber?{certificateNumber,expirationDate:calculateExpirationDate(course.validityPeriodDays).toISOString()}:{})};
+    return {result,receipt:sealAssessment({schemaVersion:'training-assessment/1',id:receiptId,grader:CURRENT_GRADER,actorUserId:userId,
+      recordId:record.id,courseId,cycleId:submission.cycleId,attemptNumber:record.attempts+1,requestId:submission.requestId,requestHash,
+      contentRevision:course.contentRevision!,courseVersion:course.version,contentHash:assessmentContentHash(snapshot),startedAt:new Date(record.startedAt!).toISOString(),assessedAt,
+      answers:canonicalAnswers(answers),grades:graded.grades,result,materialProof:materialProof??null,assignments,authorityFingerprint:observed.admission.scopeFingerprint})};
+  };
+  let {result,receipt}=seal(graded.result.passed?generateCertificateNumber(course.courseCode,userId):undefined);
+  // PLAN-26 T-14: a pass issues its certificate document in this transaction. A number another certificate or record
+  // already holds is never reused or left to fail the attempt: a fresh one is drawn and the receipt resealed.
+  for(let attempt=1;result.passed&&!(await issueCertificate(client,{receipt,course,issuedAt:assessedAt}));attempt++){
+    if(attempt>=CERTIFICATE_ISSUE_ATTEMPTS)throw Object.assign(new Error('A unique certificate number could not be issued; retry the submission'),{statusCode:503});
+    ({result,receipt}=seal(generateCertificateNumber(course.courseCode,userId)));
+  }
   const updated=await client.queryOne<TrainingRecord>(`UPDATE acc_training_records SET status=$2,score=$3,attempts=attempts+1,
     completed_at=$4,certificate_number=$5,expiration_date=$6,assessment_receipt=$7::jsonb,updated_at=NOW() WHERE id=$1 RETURNING *`,
     [record.id,result.passed?'completed':'in_progress',result.score,result.passed?assessedAt:null,result.certificateNumber??null,result.expirationDate??null,JSON.stringify(assessmentReference(receipt))]);

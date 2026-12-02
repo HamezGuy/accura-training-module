@@ -29,7 +29,9 @@ jest.mock('../../src/config/logger', () => ({
 jest.mock('../../src/services/certificate.service', () => ({
   generateCertificateNumber: jest.fn().mockReturnValue('AT-CERT-GCP-101-1-TEST123-ABC456'),
   calculateExpirationDate: jest.fn().mockReturnValue(new Date('2027-05-04T00:00:00.000Z')),
+  issueCertificate: (...args: unknown[]) => mockIssueCertificate(...args), CERTIFICATE_ISSUE_ATTEMPTS: 5,
 }));
+const mockIssueCertificate = jest.fn();
 
 describe('TrainingService', () => {
   beforeEach(() => {
@@ -37,6 +39,7 @@ describe('TrainingService', () => {
     mockQuery.mockResolvedValue({rows:[]});
     mockQueryOne.mockReset();
     mockTransaction.mockReset();
+    mockIssueCertificate.mockReset(); mockIssueCertificate.mockResolvedValue(true);
     mockTargets.mockReset(); mockDirectory.mockReset(); mockRevalidate.mockReset();
     mockTargets.mockImplementation(async (_context, _action, ids: number[]) => ({ scopeFingerprint: 'fixture-scope', decisions: ids.map(userId => ({ userId, allowed: true })) }));
     mockDirectory.mockResolvedValue({ users: [], filter: {}, scopeFingerprint: 'fixture-scope' });
@@ -205,6 +208,21 @@ describe('TrainingService', () => {
       expect(mockQuery.mock.calls.filter(([sql])=>sql.includes('INSERT INTO acc_training_audit_log'))).toHaveLength(1);
       // The effort ledger is off unless switched on: no interval is written.
       expect(effortRows()).toHaveLength(0);
+    });
+    it('draws a fresh certificate number and reseals when the first is already held, and refuses after the bounded retries (T-14)',async()=>{
+      const {history}=retainedQuiz();
+      const {generateCertificateNumber}=jest.requireMock('../../src/services/certificate.service') as {generateCertificateNumber:jest.Mock};
+      generateCertificateNumber.mockReturnValueOnce('AT-CERT-GCP-101-1-HELD-000001').mockReturnValueOnce('AT-CERT-GCP-101-1-FRESH-000002');
+      mockIssueCertificate.mockResolvedValueOnce(false);
+      const result=await trainingService.submitQuiz(1,1,[{questionId:1,selectedOptions:[0]},{questionId:2,selectedOptions:[0]}],undefined,1,learner,submission);
+      expect(result).toMatchObject({passed:true,certificateNumber:'AT-CERT-GCP-101-1-FRESH-000002'});
+      expect(mockIssueCertificate.mock.calls.map(([,input])=>(input as {receipt:{result:{certificateNumber:string}}}).receipt.result.certificateNumber))
+        .toEqual(['AT-CERT-GCP-101-1-HELD-000001','AT-CERT-GCP-101-1-FRESH-000002']);
+      expect(history[1].assessment.result.certificateNumber).toBe('AT-CERT-GCP-101-1-FRESH-000002');
+      const again=retainedQuiz();mockIssueCertificate.mockReset();mockIssueCertificate.mockResolvedValue(false);
+      await expect(trainingService.submitQuiz(1,1,[{questionId:1,selectedOptions:[0]},{questionId:2,selectedOptions:[0]}],undefined,1,learner,
+        {...submission,requestId:'33333333-3333-4333-8333-333333333333'})).rejects.toMatchObject({statusCode:503});
+      expect(mockIssueCertificate).toHaveBeenCalledTimes(5);expect(again.history).toHaveLength(1);
     });
     it('with the effort ledger on, an attempt writes one learning interval in its transaction and a replay none (T-4)',async()=>{
       process.env.TRAINING_EFFORT_LEDGER_ENABLED='true';

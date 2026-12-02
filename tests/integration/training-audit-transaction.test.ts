@@ -112,6 +112,8 @@ describe('training mutation and audit share the real database transaction bounda
         if(sql.startsWith('SELECT * FROM acc_training_obligations')||sql.startsWith('SELECT * FROM acc_training_slides'))return rows();
         if(sql.startsWith('SELECT * FROM acc_training_questions'))return rows(question);
         if(sql.startsWith('SELECT pg_advisory_xact_lock'))return rows();
+        if(sql.startsWith('INSERT INTO acc_training_certificates'))return rows({id:params![0]});
+        if(sql.startsWith('SELECT identity FROM acc_training_program_binding'))return rows({identity:{programId:'edc',tenantId:'edc',hostId:'edc',issuer:'accura-edc',mode:'edc'}});
         if(sql.startsWith('SELECT * FROM acc_training_records'))return quizRecord ? rows(quizRecord) : rows();
         if(sql.startsWith('SELECT * FROM acc_training_record_history'))return rows(...quizHistory);
         if (sql.startsWith('INSERT INTO acc_training_records')) {

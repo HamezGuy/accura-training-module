@@ -395,6 +395,23 @@ const MIGRATIONS: string[] = [
     FOR EACH STATEMENT EXECUTE FUNCTION acc_training_immutable_history()`,
   `ALTER TABLE acc_training_inspection_captures ENABLE ALWAYS TRIGGER acc_training_inspection_captures_guard`,
   `ALTER TABLE acc_training_inspection_captures ENABLE ALWAYS TRIGGER acc_training_inspection_captures_truncate_guard`,
+  // PLAN-26 T-14: one append-only certificate document per passing receipt, with its own durable identity. The number
+  // is unique here and, by the issuing insert, never one a legacy record already holds.
+  `CREATE TABLE IF NOT EXISTS acc_training_certificates (
+    id UUID PRIMARY KEY, certificate_number VARCHAR(100) NOT NULL UNIQUE,
+    record_id INTEGER NOT NULL REFERENCES acc_training_records(id), user_id INTEGER NOT NULL CHECK(user_id>0),
+    course_id INTEGER NOT NULL REFERENCES acc_training_courses(id), assessment_receipt_id UUID NOT NULL UNIQUE,
+    document JSONB NOT NULL, document_hash TEXT NOT NULL CHECK(document_hash ~ '^[a-f0-9]{64}$'),
+    issued_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
+  `CREATE INDEX IF NOT EXISTS idx_training_certificates_record ON acc_training_certificates(record_id)`,
+  `DROP TRIGGER IF EXISTS acc_training_certificates_guard ON acc_training_certificates`,
+  `CREATE TRIGGER acc_training_certificates_guard BEFORE UPDATE OR DELETE ON acc_training_certificates
+    FOR EACH ROW EXECUTE FUNCTION acc_training_immutable_history()`,
+  `DROP TRIGGER IF EXISTS acc_training_certificates_truncate_guard ON acc_training_certificates`,
+  `CREATE TRIGGER acc_training_certificates_truncate_guard BEFORE TRUNCATE ON acc_training_certificates
+    FOR EACH STATEMENT EXECUTE FUNCTION acc_training_immutable_history()`,
+  `ALTER TABLE acc_training_certificates ENABLE ALWAYS TRIGGER acc_training_certificates_guard`,
+  `ALTER TABLE acc_training_certificates ENABLE ALWAYS TRIGGER acc_training_certificates_truncate_guard`,
   // PLAN-26 L-08: a course threshold is a whole percentage from 1 to 100, the only range the grader and the shared
   // contract accept. NOT VALID checks every new or changed row without refusing startup over a legacy row; validate
   // it once an inventory shows none is out of range.

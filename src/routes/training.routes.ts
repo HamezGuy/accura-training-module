@@ -13,6 +13,7 @@ import * as impact from '../services/training-impact.service';
 import {inspectImpactSource,observeMaterialSource} from '../services/training-authority.service';
 import * as materials from '../services/training-materials.service';
 import {getObligationDueSource} from '../services/training-due-source.service';
+import {readCertificate} from '../services/certificate.service';
 import { exactPositiveId } from '../middleware/validation.middleware';
 import {observeServiceDue,observeServiceEffort} from '../services/service-due-authority';
 
@@ -129,6 +130,12 @@ router.post(
 // ============================================================================
 
 router.get('/my-records', asyncHandler<AuthRequest>(controller.getMyRecords));
+// PLAN-26 T-14: verify a certificate by its number (its verification reference): the retained document, its hash and status.
+router.get('/certificates/:certificateNumber', asyncHandler<AuthRequest>(async (req, res) => {
+  if (Object.keys(req.query).length) throw Object.assign(new Error('No query parameters are accepted'), { statusCode: 400 });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ success: true, data: await readCertificate(req.trainingAuthority!, req.params['certificateNumber']!) });
+}));
 router.get('/my-record-history', asyncHandler<AuthRequest>(controller.getMyRecordHistory));
 router.post('/inspection-evidence',asyncHandler<AuthRequest>(async(req,res)=>{
   res.setHeader('Cache-Control','private, no-store');res.json({success:true,data:await obligations.getTrainingInspectionEvidence(req.trainingAuthority!,req.body)});

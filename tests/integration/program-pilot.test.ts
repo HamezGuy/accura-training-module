@@ -23,6 +23,7 @@ import {gradeAssessment,verifyAssessmentRows,sealAssessment,assessmentContentHas
 import type {TrainingRecord} from '../../src/types/training.types';
 import {notifyProgramRenewals} from '../../src/services/training-program-renewals';
 import {trainingAssessmentScore} from '@accura-trial/shared-types/training-assessment';
+import {readCertificate} from '../../src/services/certificate.service';
 import type {ExternalCreditObservation} from '../../src/services/training-program-credits';
 
 jest.mock('../../src/config/environment',()=>({config:{nodeEnv:'test',logging:{level:'error'},database:{},training:{certificateValidityDays:365},authority:{baseUrl:'https://native.example.test',timeoutMs:1000}}}));
@@ -120,6 +121,16 @@ test('two public hosts retain the same course with distinct people, scoped polic
  expect([...firstHistory.data,...restHistory.data].map((row:{historyId:string})=>Number(row.historyId))).toEqual([2,1]);
  const records=(await get(work,'/my-records',learner).expect(200)).body;
  expect(records.page).toEqual({limit:200,next:null,complete:true});expect(records.data[0]).toMatchObject({courseId:quiz,status:'completed'});
+ // T-14: the pass issued an append-only certificate document under this installation's identity; its number verifies it.
+ const certificateNumber=records.data[0].certificateNumber;
+ const verified=await mockSession.run(shopDb,()=>readCertificate({actorUserId:s.learnerId,accessToken:''},certificateNumber));
+ expect(verified).toMatchObject({status:'valid',document:{certificateNumber,learnerId:s.learnerId,issuer:{programId:'workshop',hostId:'workshop-host'},
+   course:{courseId:quiz,contentRevision:3},assessment:{receiptId:graded.receipt.id,receiptHash:graded.receipt.hash,passingScore:95}}});
+ expect(JSON.stringify(verified)).not.toContain('selectedOptions');
+ await expect(shopDb.query("UPDATE acc_training_certificates SET document_hash=repeat('0',64)")).rejects.toThrow('append-only');
+ // A number already held is refused by the issuing insert, so the attempt draws a fresh one instead of failing.
+ const held=await shopDb.query<{certificate_number:string}>('SELECT certificate_number FROM acc_training_certificates');
+ expect(held.rows.map(row=>row.certificate_number)).toEqual([certificateNumber]);
  expect((await items(work,learner))[0].credit).toBe('recorded');expect((await items(native,edc))[0].credit).toBe('unconfirmed');
  const ackPath='/program/courses/'+ack, taskPath='/program/courses/'+obs;
  const ackBody={contentRevision:2,idempotencyKey:randomUUID(),reason:'Read synthetic procedure'};
