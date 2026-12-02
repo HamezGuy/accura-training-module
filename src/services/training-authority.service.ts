@@ -37,6 +37,9 @@ export interface TrainingTargetResult {
 const PAGE_SIZE = 200;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_IN_FLIGHT = 4;
+/** Requests beyond MAX_IN_FLIGHT wait for a slot, at most this many at once and no longer than the authority timeout
+ * (PLAN-26 T-07): a burst of clinical duty checks queues briefly instead of failing outright. */
+const MAX_QUEUED = 64;
 const HASH = /^sha256:[a-f0-9]{64}$/;
 const MAX_NATIVE_ID = 2147483647;
 const isId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0 && (value as number) <= MAX_NATIVE_ID;
@@ -77,6 +80,31 @@ function matchesFilter(value: unknown, filter: TrainingDirectoryFilter): boolean
 /** Fixed-origin transport; credentials never follow redirects or enter errors. */
 export class TrainingAuthorityTransport {
   private active = 0;
+  private readonly waiting: Array<{ grant(): void }> = [];
+  /** Take a slot now, or wait for one until the deadline or cancellation; overflow and expiry answer BUSY. */
+  private async admit(signal: AbortSignal | undefined, waitMs: number): Promise<void> {
+    if (this.active < MAX_IN_FLIGHT) { this.active += 1; return; }
+    if (this.waiting.length >= MAX_QUEUED) fail(503, 'Training authority is busy; retry the request', 'TRAINING_AUTHORITY_BUSY');
+    await new Promise<void>((resolve, reject) => {
+      const waiter = { grant: () => { settle(); resolve(); } };
+      const settle = () => { clearTimeout(timer); signal?.removeEventListener('abort', cancelled); };
+      const leave = (statusCode: number, message: string, code?: string) => {
+        const index = this.waiting.indexOf(waiter);
+        if (index >= 0) this.waiting.splice(index, 1);
+        settle();
+        try { fail(statusCode, message, code); } catch (error) { reject(error); }
+      };
+      const cancelled = () => leave(503, 'Training authority request was cancelled');
+      const timer = setTimeout(() => leave(503, 'Training authority is busy; retry the request', 'TRAINING_AUTHORITY_BUSY'), waitMs);
+      signal?.addEventListener('abort', cancelled, { once: true });
+      this.waiting.push(waiter);
+    });
+  }
+  /** Hand the slot to the next waiter, or free it. */
+  private release(): void {
+    const next = this.waiting.shift();
+    if (next) next.grant(); else this.active -= 1;
+  }
   constructor(private readonly options: { baseUrl: string; timeoutMs: number }, private readonly fetcher: typeof fetch = (...args) => fetch(...args)) {}
 
   async resolve(context: TrainingAuthorityContext, input: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -88,8 +116,8 @@ export class TrainingAuthorityTransport {
       fail(503, 'Training authority configuration is unavailable');
     }
     if (context.signal?.aborted) fail(503, 'Training authority request was cancelled');
-    if (this.active >= MAX_IN_FLIGHT) fail(503, 'Training authority is busy; retry the request', 'TRAINING_AUTHORITY_BUSY');
-    this.active += 1;
+    await this.admit(context.signal, this.options.timeoutMs);
+    if (context.signal?.aborted) { this.release(); fail(503, 'Training authority request was cancelled'); }
     const controller = new AbortController();
     const abort = () => controller.abort();
     context.signal?.addEventListener('abort', abort, { once: true });
@@ -147,7 +175,7 @@ export class TrainingAuthorityTransport {
       try { await reader?.cancel(); } catch { /* Transport cleanup must not hide the original refusal. */ }
       context.signal?.removeEventListener('abort', abort);
       clearTimeout(timer);
-      this.active -= 1;
+      this.release();
     }
   }
 }

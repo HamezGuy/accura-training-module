@@ -146,7 +146,27 @@ test.each([
   expect(fetcher).toHaveBeenCalledTimes(6);
 });
 
-test('bounded admission rejects a fifth request and cancellation frees every slot', async () => {
+test('a request beyond four in flight waits for a slot and gets the next one that frees', async () => {
+  let finish: Array<() => void> = [];
+  const fetcher = jest.fn().mockImplementation(() => new Promise(resolve => {
+    finish.push(() => resolve(success({ op: 'targets', action: 'records:read' }, { complete: true, userIds: [], decisions: [] })));
+  }));
+  const transport = new TrainingAuthorityTransport({ baseUrl: 'http://127.0.0.1:3000', timeoutMs: 1000 }, fetcher);
+  const first = Array.from({ length: 4 }, () => transport.resolve(context, { op: 'targets', action: 'records:read' }));
+  const queued = transport.resolve(context, { op: 'targets', action: 'records:read' });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  finish.shift()!();
+  await expect(first[0]).resolves.toMatchObject({ complete: true });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(fetcher).toHaveBeenCalledTimes(5);
+  for (const release of finish) release();
+  finish = [];
+  await expect(queued).resolves.toMatchObject({ complete: true });
+  await Promise.all(first);
+});
+
+test('bounded admission refuses a waiting request at its deadline and cancellation frees every slot', async () => {
   const fetcher = jest.fn().mockImplementation((_url, options) => new Promise((_resolve, reject) => {
     options.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
   }));
