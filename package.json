@@ -24,8 +24,8 @@
   "author": "AccuraTrial",
   "license": "MIT",
   "dependencies": {
-    "@accura-trial/auth-core": "file:vendor/accura-trial-auth-core-0.1.0.c1d82658144ad3cb.tgz",
-    "@accura-trial/shared-types": "file:vendor/accura-trial-shared-types-0.2.0.e03137521a028248.tgz",
+    "@accura-trial/auth-core": "file:vendor/accura-trial-auth-core-0.1.0.c1020d48a00185ee.tgz",
+    "@accura-trial/shared-types": "file:vendor/accura-trial-shared-types-0.2.0.d6fa4d52208d5be0.tgz",
     "@anthropic-ai/sdk": "1.16.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
