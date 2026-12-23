@@ -2,7 +2,7 @@ import { getRoleByName, ROLES } from '@accura-trial/auth-core';
 import { query, queryOne, transaction, TransactionClient } from '../config/database';
 import { logAudit,canonicalTrainingEvidence as canonical,trainingEvidenceHash } from './audit.service';
 import { authorizeTrainingTargets, resolveObligationScope, observeTrainingInspection, TrainingAuthorityContext, ObligationScopeObservation } from './training-authority.service';
-import { TrainingCourse, TrainingDutyPolicy, TrainingDutyReadinessRequest, TrainingObligation, TrainingObligationRequest, TrainingObligationScope, TrainingObligationView, TrainingRecord } from '../types/training.types';
+import { TrainingCourse, TrainingDutyPolicyProfile, TrainingDutyReadinessRequest, TrainingObligation, TrainingObligationRequest, TrainingObligationScope, TrainingObligationView, TrainingRecord } from '../types/training.types';
 import {assertMaterialUse,publishedMaterial,observePublication,validateInspectionMaterial} from './training-materials.service';
 import {unreviewedRegulatedSeed} from './training-seed-review';
 import {mapRecordToDto} from './training-record-dto';
@@ -479,7 +479,7 @@ export const trainingDutyHash = trainingEvidenceHash;
 
 /** Strict, bounded source contract. Empty requirements never mean trained. training-duty-policy/2 is /1 plus a
  * reviewed per-scope rule that every complete pin also carries its Part 11 signatures. */
-export function validateDutyPolicy(value: unknown): asserts value is TrainingDutyPolicy {
+export function validateDutyPolicy(value: unknown): asserts value is TrainingDutyPolicyProfile {
   exactObject(value, ['schemaVersion', 'scope', 'assignments', 'signatures']);
   if (value.schemaVersion === 'training-duty-policy/2') { if (value.signatures !== 'part11-required') fail('A training-duty-policy/2 requires signatures part11-required', 400); }
   else if (value.schemaVersion !== 'training-duty-policy/1' || value.signatures !== undefined) fail('Unsupported training duty policy', 400);

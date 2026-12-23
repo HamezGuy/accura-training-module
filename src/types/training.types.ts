@@ -1,24 +1,22 @@
-import type { TrainingAssessmentReference } from '@accura-trial/shared-types/training-assessment';
-export type { SubmitQuizRequest, TrainingAssessmentReference, TrainingQuizAnswer, TrainingQuizSubmission } from '@accura-trial/shared-types/training-assessment';
-export type { TrainingQuizResult } from '@accura-trial/shared-types';
+import type {
+  ClinicalTrainingDuty, TrainingCourse as SharedTrainingCourse, TrainingQuizOption, TrainingRecord as SharedTrainingRecord,
+} from '@accura-trial/shared-types';
+import type {
+  TrainingDutyPolicyProfile, TrainingImpactSource, TrainingMaterialSource, TrainingSignatureContext, TrainingSignatureDecision,
+  TrainingSignatureReceipt, TrainingSignatureSubject,
+} from '@accura-trial/shared-types/training-governance';
 
-export interface TrainingCourse {
-  id: number;
-  courseCode: string;
-  courseName: string;
-  description: string | null;
-  version: string;
-  contentRevision?: number;
-  durationMinutes: number | null;
-  passingScore: number;
-  requiredForRoles: string[];
-  regulatoryReference: string | null;
-  active: boolean;
-  validityPeriodDays: number | null;
-  createdBy: number | null;
-  createdAt: string;
-  updatedAt: string;
-  questions?: TrainingQuizQuestion[];
+export type { TrainingComplianceStatus, TrainingQuizQuestion, TrainingQuizResult } from '@accura-trial/shared-types';
+export type { SubmitQuizRequest, TrainingQuizAnswer, TrainingQuizSubmission } from '@accura-trial/shared-types/training-assessment';
+export type {
+  TrainingDutyPolicyProfile, TrainingImpactReviewSignatureSubject, TrainingImpactSource, TrainingInspectionEvidence, TrainingInspectionManifest,
+  TrainingInspectionSegment, TrainingInspectionSegmentDescriptor, TrainingMaterialSignatureSubject, TrainingMaterialSource,
+  TrainingRecordSignatureDecision, TrainingRecordSignatureSubject, TrainingSignatureConfirmation, TrainingSignatureContext,
+  TrainingSignatureDecision, TrainingSignatureReceipt, TrainingSignatureReference, TrainingSignatureSubject,
+} from '@accura-trial/shared-types/training-governance';
+
+/** The shared course with the scope and publication state only this service keeps. */
+export interface TrainingCourse extends SharedTrainingCourse {
   materialScope?: {studyId:number;siteId?:number} | null;
   portableReleaseHash?:string|null;
   materialDraftId?: string | null;
@@ -51,21 +49,6 @@ export interface UpdateCourseRequest {
   validityPeriodDays?: number;
 }
 
-export interface TrainingQuizQuestion {
-  id: number;
-  courseId: number;
-  questionText: string;
-  questionType: 'multiple_choice' | 'true_false' | 'multi_select';
-  options: TrainingQuizOption[];
-  explanation: string | null;
-  orderIndex: number;
-}
-
-export interface TrainingQuizOption {
-  text: string;
-  isCorrect?: boolean;
-}
-
 export interface CreateQuestionRequest {
   questionText: string;
   questionType: 'multiple_choice' | 'true_false' | 'multi_select';
@@ -74,86 +57,12 @@ export interface CreateQuestionRequest {
   orderIndex: number;
 }
 
-export type TrainingRecordStatus = 'not_started' | 'in_progress' | 'completed' | 'expired';
-
-export interface TrainingRecord {
-  id: number;
-  userId: number;
-  courseId: number;
-  courseName?: string;
-  courseCode?: string;
-  courseVersion?: string | null;
-  contentRevision?: number | null;
+/** The shared record with what never leaves this service. */
+export interface TrainingRecord extends SharedTrainingRecord {
   /** Internal evidence only; controllers must never expose stored quiz answers. */
   contentSnapshot?: unknown;
-  assessmentCycleId?: string | null;
-  assessmentReceipt?: TrainingAssessmentReference | null;
-  /** Evidence category only; retained-cycle presence is not current qualification. */
-  assessmentEvidence?: 'retained_assessment_cycle' | 'legacy_summary_only';
   /** Request-local integrity classification; never a persisted authorization grant. */
   assessmentEvidenceVerified?: boolean;
-  status: TrainingRecordStatus;
-  startedAt: string | null;
-  completedAt: string | null;
-  score: number | null;
-  attempts: number;
-  certificateNumber: string | null;
-  expirationDate: string | null;
-  verifiedBy: number | null;
-  verifiedByName?: string;
-  verifiedAt: string | null;
-  notes: string | null;
-}
-
-export interface TrainingInspectionEvidence {
-  schemaVersion:'training-inspection-evidence/1';nonce:string;nativeStudyId:number;actorUserId:number;
-  studyIds:number[];scopes:Array<{studyId:number;siteId?:number}>;capturedAt:string;observedAt:string;
-  consistency:'training-snapshot-with-separate-native-observations';authorityHash:string;complete:true;
-  tables:Array<{table:string;count:number;contentHash:string;rows:Array<{nativeJson:string;sha256:string}>}>;
-  materialSources:TrainingMaterialSource[];sourceChecks:Array<{sourceHash:string;current:boolean}>;
-  impactSources:Array<{scope:{studyId:number;siteId?:number};source:TrainingImpactSource}>;
-  impactChecks:Array<{nativeSourceHash:string;lifecycleRevision:number;current:boolean}>;
-  originalPins:Array<{fileId:string;sha256:string;nativeStudyId:number}>;gaps:string[];limitations:string[];evidenceHash:string;
-}
-/** One hashed segment of a training-inspection-evidence/2 capture (contracts/training-inspection-evidence-v2.schema.json). */
-export interface TrainingInspectionSegmentDescriptor {ordinal:number;table:string;count:number;contentHash:string;bytes:number}
-/** training-inspection-evidence/2: the /1 snapshot plus two tables as a manifest of segments, without rows. */
-export interface TrainingInspectionManifest extends Omit<TrainingInspectionEvidence,'schemaVersion'|'tables'> {
-  schemaVersion:'training-inspection-evidence/2';captureId:string;
-  limits:{maxSegments:number;maxSegmentRows:number;maxSegmentBytes:number};
-  segments:TrainingInspectionSegmentDescriptor[];manifestHash:string;
-}
-/** training-inspection-segment/1 (contracts/training-inspection-segment-v1.schema.json). */
-export interface TrainingInspectionSegment extends TrainingInspectionSegmentDescriptor {
-  schemaVersion:'training-inspection-segment/1';captureId:string;manifestHash:string;rows:Array<{nativeJson:string;sha256:string}>;
-}
-
-export interface TrainingComplianceStatus {
-  userId: number;
-  username: string;
-  userFullName: string;
-  role: string;
-  totalRequired: number;
-  completed: number;
-  expired: number;
-  pending: number;
-  applicability: 'applicable'|'not_applicable';
-  compliancePercentage: number|null;
-  isCompliant: boolean;
-  missingCourses: TrainingMissingCourse[];
-  totalObligations?: number;
-  completedObligations?: number;
-  overdueObligations?: number;
-}
-
-export interface TrainingMissingCourse {
-  courseCode: string;
-  courseName: string;
-  requiredBy: string;
-}
-
-export interface VerifyTrainingRequest {
-  notes?: string;
 }
 
 export interface TrainingComplianceCheck {
@@ -184,41 +93,17 @@ export interface TrainingObligationView extends TrainingObligation {
   completedAt: string | null; verifiedAt: string | null; verifiedBy: number | null;
 }
 
-/** Proposed duty assignments are approved by the native clinical lifecycle,
- * never by the training assessment endpoint itself. */
-export interface TrainingDutyPolicy {
-  schemaVersion: 'training-duty-policy/1' | 'training-duty-policy/2';
-  scope: { studyId: number; siteId?: number };
-  /** training-duty-policy/2 only: a complete pin also needs its Part 11 signatures. */
-  signatures?: 'part11-required';
-  assignments: Array<{
-    userId: number;
-    role: string;
-    armId?: number;
-    disposition: 'required' | 'not_required';
-    rationale: string;
-    duties: Array<'site_activation' | 'participant_enrollment' | 'arm_assignment' | 'supply_dispensing' | 'data_entry'>;
-    obligations: Array<{ id: number; revision: number; courseId: number; courseVersion: string; contentRevision: number }>;
-  }>;
-}
-
 export interface TrainingDutyReadinessRequest {
   /** /2 carries exactly a training-duty-policy/2 and is answered with training-duty-readiness/2. */
   schemaVersion: 'training-duty-readiness-request/1' | 'training-duty-readiness-request/2';
   nonce: string;
-  policy: TrainingDutyPolicy;
+  policy: TrainingDutyPolicyProfile;
   /** Omitted only when evaluating the complete activation census. */
   actorUserId?: number;
-  duty?: 'participant_enrollment' | 'arm_assignment' | 'supply_dispensing' | 'data_entry';
+  duty?: ClinicalTrainingDuty;
   armIds?: number[];
 }
 
-/** Native source custody, not a claim of clinical approval. */
-export interface TrainingImpactSource {
-  nativeSourceHash: string;
-  lifecycleRevision: number;
-  originals: Array<{kind:'protocol'|'product'|'duty'|'amendment'|'staff';fileId:string;sha256:string}>;
-}
 export type TrainingImpactAction =
   | {kind:'assign';request:TrainingObligationRequest}
   | {kind:'revise';obligationId:number;expectedRevision:number;request:TrainingObligationRequest}
@@ -241,61 +126,18 @@ export interface TrainingMaterial {
   lessons:Array<{title:string;text:string;citations:Array<{fileId:string;locator:string}>}>;
   questions:Array<{questionText:string;questionType:'multiple_choice'|'true_false'|'multi_select';options:Array<{text:string;isCorrect:boolean}>;explanation:string}>;
 }
-export interface TrainingMaterialSource {
-  scope:{studyId:number;siteId?:number};armIds:number[];originals:TrainingImpactSource['originals'];sourceHash:string;
-}
 export interface TrainingMaterialDraftRequest {
   schemaVersion:'training-material-draft/1';idempotencyKey:string;courseId:number|null;
   expectedContentRevision:number;expectedDraftId:string|null;source:TrainingMaterialSource;reason:string;material:TrainingMaterial;
   provenance?:import('../services/training-source-rights').TrainingAuthoringEvidence;
 }
 
-/** Part 11 signature decisions on training (contracts/training-signature-subject-v1.schema.json; impact review:
- * contracts/training-impact-review-subject-v1.schema.json). Matrix approval is reserved for the curriculum matrix
- * (T-1); nothing produces or binds it yet. */
-export type TrainingSignatureDecision = 'completion-attestation' | 'verification' | 'material-approval' | 'matrix-approval' | 'impact-review';
-export type TrainingRecordSignatureDecision = 'completion-attestation' | 'verification';
-/** Where the person signs: the study, or the site, of an assigned obligation or of the material. Never an arm. */
-export interface TrainingSignatureContext { studyId: number; siteId?: number }
-/** One exact completion: its retained assessment cycle, passing receipt and certificate. No participant data. */
-export interface TrainingRecordSignatureSubject {
-  schemaVersion: 'training-signature-subject/1'; kind: TrainingRecordSignatureDecision; context: TrainingSignatureContext;
-  learnerUserId: number; recordId: number; courseId: number; courseVersion: string; contentRevision: number;
-  assessmentCycleId: string; assessment: { id: string; hash: string }; completedAt: string; certificateNumber: string;
-}
-/** One exact reviewed material draft: its immutable request hash, author and source, as accepted. */
-export interface TrainingMaterialSignatureSubject {
-  schemaVersion: 'training-signature-subject/1'; kind: 'material-approval'; context: TrainingSignatureContext;
-  draftId: string; draftRevision: number; requestHash: string; courseId: number; authorUserId: number; sourceHash: string; disposition: 'accepted';
-}
-/** training-impact-review-subject/1: an accepted independent review of one exact proposed impact plan, at the plan
- * revision it was reviewed in. The plan hash covers the affected actions; no learner or arm id appears. */
-export interface TrainingImpactReviewSignatureSubject {
-  schemaVersion: 'training-impact-review-subject/1'; kind: 'impact-review'; context: TrainingSignatureContext;
-  planId: string; reviewedRevision: number; planHash: string; sourceObservationHash: string; proposerUserId: number; disposition: 'accepted';
-}
-export type TrainingSignatureSubject = TrainingRecordSignatureSubject | TrainingMaterialSignatureSubject | TrainingImpactReviewSignatureSubject;
-/** training-signature-receipt/1, produced by the EDC proxy after a password re-entry signature. Only the proxy adds
- * it to a forwarded body; this service binds it only after the EDC confirms the same signature (op `signature`). */
-export interface TrainingSignatureReceipt {
-  schemaVersion: 'training-signature-receipt/1'; signatureId: number; requestKey: string; decision: TrainingSignatureDecision;
-  meaning: string; signerUserId: number; signerUsername: string; signerFullName: string; signedAt: string;
-  context: TrainingSignatureContext; subjectHash: string;
-  edcEffort: { requestId: string; workStartedAt: string | null; startBasis: 'client-work-start' | 'not-supplied' } | null;
-}
-/** The EDC's answer to authority op `signature`: its own signature row, which only the signer may read. */
-export interface TrainingSignatureConfirmation {
-  signatureId: number; requestKey: string; decision: TrainingSignatureDecision; studyId: number; subjectHash: string; meaning: string;
-  signerUserId: number; signerUsername: string; signerFullName: string; signedAt: string; effortRequestId: string | null; observationHash: string;
-}
 /** An append-only acc_training_decision_signatures row; signatureId is the EDC's own signature id. */
 export interface TrainingSignatureBinding {
   id: number; signatureId: number; decision: TrainingSignatureDecision; requestKey: string; signerUserId: number; signedAt: string;
   context: TrainingSignatureContext; subject: TrainingSignatureSubject; subjectHash: string; receipt: TrainingSignatureReceipt;
   edcObservationHash: string; recordId: number | null; assessmentCycleId: string | null; draftId: string | null; impactPlanId: string | null; createdAt: string;
 }
-/** A cited signature in training-duty-readiness/2; the EDC re-hashes the subject against its own signature row. */
-export interface TrainingSignatureReference { signatureId: number; subjectHash: string; subject: TrainingSignatureSubject }
 
 /** Training effort intervals (T-4, src/services/training-effort.service.ts): one per graded quiz attempt, completion
  * attestation and verification, recorded only while TRAINING_EFFORT_LEDGER_ENABLED=true. */
