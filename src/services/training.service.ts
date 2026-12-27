@@ -21,7 +21,6 @@ import {
   TrainingQuizSubmission,
   TrainingObligation,
   TrainingComplianceStatus,
-  TrainingComplianceCheck,
   CreateCourseRequest,
   UpdateCourseRequest,
   CreateQuestionRequest,
@@ -902,29 +901,6 @@ export async function getExpiringTraining(authority: TrainingAuthorityContext, d
     }
     return visible;
   });
-}
-
-export async function checkUserCompliance(userId: number, authority: TrainingAuthorityContext): Promise<TrainingComplianceCheck> {
-  if (!Number.isSafeInteger(userId) || userId < 1) {
-    throw Object.assign(new Error('An exact positive user ID is required'), { statusCode: 400 });
-  }
-  const statuses = await getComplianceStatus(authority, { userId });
-  const status = statuses[0];
-
-  if (!status) {
-    throw Object.assign(new Error('User not found for training compliance'), { statusCode: 404 });
-  }
-  if (statuses.length !== 1 || status.userId !== userId) {
-    throw Object.assign(new Error('Training compliance user identity is ambiguous'), { statusCode: 409 });
-  }
-
-  return {
-    userId,
-    isCompliant: status.isCompliant,
-    applicability:status.applicability,
-    missingCount: status.missingCourses.length + (status.totalObligations ?? 0) - (status.completedObligations ?? 0),
-    expiredCount: status.expired,
-  };
 }
 
 export async function expireOverdueRecords(): Promise<number> {

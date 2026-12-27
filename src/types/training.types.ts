@@ -65,14 +65,6 @@ export interface TrainingRecord extends SharedTrainingRecord {
   assessmentEvidenceVerified?: boolean;
 }
 
-export interface TrainingComplianceCheck {
-  userId: number;
-  applicability: 'applicable'|'not_applicable';
-  isCompliant: boolean;
-  missingCount: number;
-  expiredCount: number;
-}
-
 /** Native study/site/group IDs, never labels supplied as authorization evidence. */
 export interface TrainingObligationScope { studyId: number; siteId?: number; armId?: number }
 export interface TrainingObligationRequest {

@@ -10,7 +10,6 @@ import {
   TrainingCourse,
   TrainingRecord,
   TrainingComplianceStatus,
-  TrainingComplianceCheck,
   TrainingQuizQuestion,
   TrainingEffortInput,
 } from '../types/training.types';
@@ -313,21 +312,6 @@ export async function getExpiringTraining(req: AuthRequest, res: Response): Prom
   const records = await trainingService.getExpiringTraining(req.trainingAuthority!, days);
 
   const dto: TrainingRecord[] = records.map(mapRecordToDto);
-  res.json({ success: true, data: dto });
-}
-
-export async function checkCompliance(req: AuthRequest, res: Response): Promise<void> {
-  const userId = exactPositiveId(req.params['userId'], 'user ID')!;
-  const result = await trainingService.checkUserCompliance(userId, req.trainingAuthority!);
-
-  const dto: TrainingComplianceCheck = {
-    userId: result.userId,
-    applicability:result.applicability,
-    isCompliant: result.isCompliant,
-    missingCount: result.missingCount,
-    expiredCount: result.expiredCount,
-  };
-
   res.json({ success: true, data: dto });
 }
 

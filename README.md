@@ -41,7 +41,7 @@ Rate limits (PLAN-26 T-06): after authentication every request counts against it
 
 Admin and canonical `data_manager` roles can manage training courses. Governed role aliases are resolved by auth-core. Existing course requirements using `manager` retain their data-manager meaning, but `manager` is not accepted as the current role returned by the authority. The previous local-only middleware checked the token's role; this middleware instead checks the fresh authoritative role, so a stale token role neither grants nor withholds current privileges. Compliance uses the native primary-role precedence (admin user type, explicit platform role, highest active legacy study role, then coordinator), not a study role promoted into a separate global authority. A supplied study ID must be an exact positive existing ID; reports include active memberships on that study or its child sites. Optional or inactive courses do not increase the required-course count or invalidate completed required training.
 
-Compliance detail and `is-compliant` reads require either the exact current user's ID or an oversight role (`admin`, `data_manager`, or `monitor`). An unfiltered compliance report, including a study-only filter, and the expiring list require oversight. Self-service callers must provide their exact `userId` when requesting `/compliance`; malformed or ambiguous IDs are refused. Existing `/my-records` self access and oversight-only `/user/:userId/records` remain unchanged. These are read permissions, not clinical workflow gate integration.
+Compliance detail requires either the exact current user's ID or an oversight role (`admin`, `data_manager`, or `monitor`). An unfiltered compliance report, including a study-only filter, and the expiring list require oversight. Self-service callers must provide their exact `userId` when requesting `/compliance`; malformed or ambiguous IDs are refused. Existing `/my-records` self access and oversight-only `/user/:userId/records` remain unchanged. These are read permissions, not clinical workflow gate integration.
 
 Oversight reports, other-user records and training verification are scoped to self or active members of the caller's active organizations. A study filter further narrows the report. Global scope requires an active native platform administrator and a successful lookup showing no organization memberships; a study-derived admin role or token claims cannot grant it. Account or membership lookup failure refuses oversight with an error instead of treating the scope as global. Shared course authoring and required-course configuration retain their existing behavior.
 
@@ -96,7 +96,6 @@ npm start
 | POST | `/api/training/material-drafts/:id/approval-signature` | The recorded reviewer signs an accepted material review |
 | GET | `/api/training/compliance` | Compliance report |
 | GET | `/api/training/expiring` | Expiring certifications |
-| GET | `/api/training/user/:userId/is-compliant` | Compliance check (inter-service) |
 | POST | `/api/training/effort-source/observe` | Training effort observation, machine `x-api-key` only (off unless `TRAINING_EFFORT_LEDGER_ENABLED=true`) |
 
 ## Regulatory References

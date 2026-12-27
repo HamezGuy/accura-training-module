@@ -360,8 +360,6 @@ runOwned('owned PostgreSQL training audit atomicity', () => {
     const records = await request(app).get('/api/training/user/222/records').set('Authorization', `Bearer ${token}`);
     expect(records.status).toBe(200); expect(records.body.data).toHaveLength(1);
     expect(records.body.data[0]).toMatchObject({ id: recordId, userId: 222 });
-    const compliance = await request(app).get('/api/training/user/222/is-compliant').set('Authorization', `Bearer ${token}`);
-    expect(compliance.status).toBe(200); expect(compliance.body.data.userId).toBe(222);
     const expiring = await request(app).get('/api/training/expiring?days=30').set('Authorization', `Bearer ${token}`);
     expect(expiring.status).toBe(200);
     expect(expiring.body.data.map((row: any) => [row.id, row.userId])).toEqual([[recordId,222]]);
@@ -371,7 +369,7 @@ runOwned('owned PostgreSQL training audit atomicity', () => {
   test('foreign and removed organization members cannot be read through any targeted oversight route', async () => {
     const before = await snapshot();
     for (const targetId of [333,444]) {
-      for (const path of [`/user/${targetId}/records`, `/user/${targetId}/is-compliant`, `/compliance?userId=${targetId}`]) {
+      for (const path of [`/user/${targetId}/records`, `/compliance?userId=${targetId}`]) {
         const response = await request(app).get(`/api/training${path}`).set('Authorization', `Bearer ${token}`);
         expect(response.status).toBe(403); expect(response.body.success).toBe(false);
         expect(response.body.data).toBeUndefined();
@@ -451,7 +449,7 @@ runOwned('owned PostgreSQL training audit atomicity', () => {
     // Only this already-qualified empty disposable database is modified; restore even if an assertion fails.
     await fixturePool.query('ALTER TABLE acc_organization_member RENAME TO owned_unavailable_organization_member');
     try {
-      for (const path of ['/compliance', '/expiring', '/user/222/records', '/user/222/is-compliant', '/compliance?userId=222']) {
+      for (const path of ['/compliance', '/expiring', '/user/222/records', '/compliance?userId=222']) {
         const response = await request(app).get(`/api/training${path}`).set('Authorization', `Bearer ${token}`);
         expect(response.status).toBe(503); expect(response.body.success).toBe(false);
         expect(response.body.data).toBeUndefined();

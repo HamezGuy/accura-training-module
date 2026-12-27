@@ -291,9 +291,6 @@ router.get('/compliance', authorize(['admin', 'data_manager', 'monitor'], req =>
 router.get('/expiring', authorize(['admin', 'data_manager', 'monitor']),
   asyncHandler<AuthRequest>(controller.getExpiringTraining));
 
-router.get('/user/:userId/is-compliant', authorize(['admin', 'data_manager', 'monitor'], req => req.params['userId']),
-  asyncHandler<AuthRequest>(controller.checkCompliance));
-
 // Learning paths
 router.get('/learning-paths', asyncHandler<AuthRequest>(controller.getLearningPaths));
 

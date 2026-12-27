@@ -17,7 +17,6 @@ const mockGetUserRecords = jest.fn();
 const mockVerifyTraining = jest.fn();
 const mockGetComplianceStatus = jest.fn();
 const mockGetExpiringTraining = jest.fn();
-const mockCheckUserCompliance = jest.fn();
 const mockAttestTraining = jest.fn();
 const mockSignTrainingVerification = jest.fn();
 const mockReadRecordSignatureSubject = jest.fn();
@@ -34,7 +33,6 @@ jest.mock('../../src/services/training.service', () => ({
   verifyTraining: (...args: unknown[]) => mockVerifyTraining(...args),
   getComplianceStatus: (...args: unknown[]) => mockGetComplianceStatus(...args),
   getExpiringTraining: (...args: unknown[]) => mockGetExpiringTraining(...args),
-  checkUserCompliance: (...args: unknown[]) => mockCheckUserCompliance(...args),
   attestTraining: (...args: unknown[]) => mockAttestTraining(...args),
   signTrainingVerification: (...args: unknown[]) => mockSignTrainingVerification(...args),
   readRecordSignatureSubject: (...args: unknown[]) => mockReadRecordSignatureSubject(...args),
@@ -377,21 +375,6 @@ describe('Training API Integration', () => {
     });
   });
 
-  describe('GET /api/training/user/:userId/is-compliant', () => {
-    it('should return compliance check result', async () => {
-      mockCheckUserCompliance.mockResolvedValue({
-        userId: 5, isCompliant: true, missingCount: 0, expiredCount: 0,
-      });
-      const token = generateToken();
-
-      const res = await request(app)
-        .get('/api/training/user/5/is-compliant')
-        .set('Authorization', `Bearer ${token}`);
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.isCompliant).toBe(true);
-    });
-  });
   test.each(['0', '-1', '1.5', '1abc', '', '1&studyId=2'])('rejects malformed supplied study scope %s before calling services', async value => {
     const response = await request(app).get(`/api/training/compliance?studyId=${value}`).set('Authorization', `Bearer ${generateToken()}`);
     expect(response.status).toBe(400); expect(mockGetComplianceStatus).not.toHaveBeenCalled();
@@ -423,13 +406,12 @@ describe('Training API Integration', () => {
 
 
   describe('training read privacy', () => {
-    const readMocks = [mockGetComplianceStatus, mockGetExpiringTraining, mockCheckUserCompliance];
+    const readMocks = [mockGetComplianceStatus, mockGetExpiringTraining];
     beforeEach(() => {
       mockGetComplianceStatus.mockResolvedValue([]);
       mockGetExpiringTraining.mockResolvedValue([]);
-      mockCheckUserCompliance.mockImplementation(async (userId: number) => ({ userId, isCompliant: false, missingCount: 1, expiredCount: 0 }));
     });
-    const routes = ['/compliance', '/compliance?studyId=5', '/compliance?userId=2', '/user/2/is-compliant', '/expiring'];
+    const routes = ['/compliance', '/compliance?studyId=5', '/compliance?userId=2', '/expiring'];
     test.each(routes)('rejects unrelated viewer access to %s before any data service', async route => {
       const response = await request(app).get(`/api/training${route}`)
         .set('Authorization', `Bearer ${generateToken({ role: 'viewer' })}`);
@@ -451,10 +433,6 @@ describe('Training API Integration', () => {
         expect((await request(app).get('/api/training/compliance?userId=1&studyId=5')
           .set('Authorization', `Bearer ${bearer}`)).status).toBe(200);
         expect(mockGetComplianceStatus).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: 1 }), { userId: 1, studyId: 5 });
-        const response = await request(app).get('/api/training/user/1/is-compliant').set('Authorization', `Bearer ${bearer}`);
-        expect(response.status).toBe(200);
-        expect(response.body.data).toEqual({ userId: 1, isCompliant: false, missingCount: 1, expiredCount: 0 });
-        expect(mockCheckUserCompliance).toHaveBeenCalledWith(1, expect.objectContaining({ actorUserId: 1 }));
         expect(mockGetExpiringTraining).not.toHaveBeenCalled();
       });
     test.each(['admin', 'data_manager', 'monitor', 'study_director'])(
@@ -467,12 +445,11 @@ describe('Training API Integration', () => {
         expect(mockGetComplianceStatus).toHaveBeenNthCalledWith(1, expect.objectContaining({ actorUserId: 1 }), { userId: undefined, studyId: undefined });
         expect(mockGetComplianceStatus).toHaveBeenNthCalledWith(2, expect.objectContaining({ actorUserId: 1 }), { userId: undefined, studyId: 5 });
         expect(mockGetComplianceStatus).toHaveBeenNthCalledWith(3, expect.objectContaining({ actorUserId: 1 }), { userId: 2, studyId: undefined });
-        expect(mockCheckUserCompliance).toHaveBeenCalledWith(2, expect.objectContaining({ actorUserId: 1 }));
         expect(mockGetExpiringTraining).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: 1 }), 30);
       });
     test.each(['0', '-1', '1.5', '1abc', '01', '0x1', '1e0', '9007199254740992'])(
       'refuses malformed target %s even for an oversight actor without reading data', async target => {
-        for (const route of [`/compliance?userId=${target}`, `/user/${target}/is-compliant`]) {
+        for (const route of [`/compliance?userId=${target}`]) {
           const response = await request(app).get(`/api/training${route}`)
             .set('Authorization', `Bearer ${generateToken()}`);
           expect(response.status).toBe(400);
